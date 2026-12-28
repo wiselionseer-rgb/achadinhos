@@ -66,6 +66,13 @@ export function setActiveAdminSessionToken(token: string | null): void {
   activeAdminSessionToken = token && token.trim() ? token.trim() : null;
 }
 
+export function buildAdminAuthHeaders(token: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    "X-Admin-Token": token,
+  };
+}
+
 export function subscribeServerCatalogChanges(listener: () => void): () => void {
   serverCatalogListeners.add(listener);
   return () => {
@@ -412,7 +419,7 @@ export async function fetchAdminServerWorkspace(token: string): Promise<{
   clickEvents: StoredClickEvent[];
 }> {
   const res = await fetch("/api/admin/catalog", {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: buildAdminAuthHeaders(token),
     cache: "no-store",
   });
   if (!res.ok) {
@@ -676,7 +683,7 @@ export async function saveAdminProduct(input: SaveProductInput): Promise<string>
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${activeAdminSessionToken}`,
+        ...buildAdminAuthHeaders(activeAdminSessionToken),
       },
       body: JSON.stringify({
         id: docId,
@@ -733,9 +740,7 @@ export async function deleteAdminProduct(productId: string): Promise<void> {
   if (hasServerSession && activeAdminSessionToken) {
     const res = await fetch(`/api/admin/catalog/${encodeURIComponent(docId)}`, {
       method: "DELETE",
-      headers: {
-        Authorization: `Bearer ${activeAdminSessionToken}`,
-      },
+      headers: buildAdminAuthHeaders(activeAdminSessionToken),
     });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -770,9 +775,7 @@ export async function deleteClickEvent(eventId: string): Promise<void> {
   if (hasServerSession && activeAdminSessionToken) {
     const res = await fetch(`/api/admin/clicks/${encodeURIComponent(docId)}`, {
       method: "DELETE",
-      headers: {
-        Authorization: `Bearer ${activeAdminSessionToken}`,
-      },
+      headers: buildAdminAuthHeaders(activeAdminSessionToken),
     });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: string };

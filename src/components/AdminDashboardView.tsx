@@ -211,6 +211,7 @@ export function AdminDashboardView({
         const headers: Record<string, string> = {};
         if (adminSessionToken) {
           headers.Authorization = `Bearer ${adminSessionToken}`;
+          headers["X-Admin-Token"] = adminSessionToken;
         }
         const res = await fetch("/api/admin-auth/status", {
           headers,
@@ -357,7 +358,10 @@ export function AdminDashboardView({
       if (tokenToRevoke) {
         await fetch("/api/admin-auth/logout", {
           method: "POST",
-          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+          headers: {
+            Authorization: `Bearer ${tokenToRevoke}`,
+            "X-Admin-Token": tokenToRevoke,
+          },
         });
       }
     } catch {

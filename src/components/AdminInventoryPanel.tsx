@@ -125,6 +125,7 @@ export function AdminInventoryPanel({
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${adminSessionToken}`,
+            "X-Admin-Token": adminSessionToken,
           },
           body: JSON.stringify({ items, forceRefresh }),
         });

@@ -1244,7 +1244,8 @@ function writeJsonStoreAtomic(filePath, data) {
   fs.renameSync(tmp, safe);
 }
 
-const ADMIN_SESSIONS = new Map();
+const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32);
+const REVOKED_SESSION_JTIS = new Map();
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const ADMIN_LOGIN_ATTEMPTS = new Map();
 const ADMIN_RATE_WINDOW_MS = 15 * 60 * 1000;
@@ -1346,40 +1347,104 @@ function clearAdminAttempts(ip) {
   ADMIN_LOGIN_ATTEMPTS.delete(ip);
 }
 
+function getSessionSigningKey() {
+  const explicitSecret = (process.env.SESSION_SECRET || "").trim();
+  if (explicitSecret.length >= 16) {
+    return crypto.createHash("sha256").update(explicitSecret, "utf8").digest();
+  }
+  const envCreds = getEnvAdminCreds();
+  if (envCreds) {
+    return crypto
+      .createHmac("sha256", "clube-adm-session-key-v1")
+      .update(`${envCreds.username}\0${envCreds.password}`)
+      .digest();
+  }
+  const claimed = loadPersistedAdminCredential();
+  if (claimed) {
+    return crypto
+      .createHmac("sha256", "clube-adm-session-key-v1")
+      .update(`${claimed.username}\0${claimed.hash.toString("hex")}`)
+      .digest();
+  }
+  return EPHEMERAL_SESSION_SECRET;
+}
+
 function createAdminSession(username) {
   const now = Date.now();
-  for (const [tok, sess] of ADMIN_SESSIONS.entries()) {
-    if (now > sess.expiresAt) ADMIN_SESSIONS.delete(tok);
+  for (const [jti, exp] of REVOKED_SESSION_JTIS.entries()) {
+    if (now > exp) REVOKED_SESSION_JTIS.delete(jti);
   }
-  if (ADMIN_SESSIONS.size >= 100) {
-    const oldest = ADMIN_SESSIONS.keys().next().value;
-    if (oldest) ADMIN_SESSIONS.delete(oldest);
-  }
-  const token = crypto.randomBytes(32).toString("hex");
-  ADMIN_SESSIONS.set(token, {
-    username,
-    expiresAt: now + ADMIN_SESSION_TTL_MS,
-  });
-  return token;
+  const payload = {
+    u: String(username || "ADM").slice(0, 64),
+    exp: now + ADMIN_SESSION_TTL_MS,
+    jti: crypto.randomBytes(16).toString("hex"),
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sigB64 = crypto
+    .createHmac("sha256", getSessionSigningKey())
+    .update(payloadB64)
+    .digest("base64url");
+  return `${payloadB64}.${sigB64}`;
 }
 
 function extractBearerToken(req) {
-  const header = req.headers?.authorization;
-  if (typeof header !== "string") return null;
-  const match = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
-  return match ? match[1] : null;
+  const authHeader = req.headers?.authorization;
+  if (typeof authHeader === "string") {
+    const match = authHeader.match(/^Bearer\s+([A-Za-z0-9_-]{16,512}\.[A-Za-z0-9_-]{32,128})$/);
+    if (match) return match[1];
+  }
+  const fallbackHeader = req.headers?.["x-admin-token"];
+  if (typeof fallbackHeader === "string") {
+    const clean = fallbackHeader.trim();
+    if (/^[A-Za-z0-9_-]{16,512}\.[A-Za-z0-9_-]{32,128}$/.test(clean)) {
+      return clean;
+    }
+  }
+  return null;
+}
+
+function verifyAdminSessionToken(token) {
+  if (!token || typeof token !== "string") return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0 || dotIdx !== token.lastIndexOf(".")) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+
+  const expectedSig = crypto
+    .createHmac("sha256", getSessionSigningKey())
+    .update(payloadB64)
+    .digest();
+  let receivedSig;
+  try {
+    receivedSig = Buffer.from(sigB64, "base64url");
+  } catch {
+    return null;
+  }
+  if (receivedSig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(receivedSig, expectedSig)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+    if (
+      !parsed ||
+      typeof parsed.u !== "string" ||
+      typeof parsed.exp !== "number" ||
+      typeof parsed.jti !== "string"
+    ) {
+      return null;
+    }
+    if (Date.now() > parsed.exp) return null;
+    if (REVOKED_SESSION_JTIS.has(parsed.jti)) return null;
+    return { token, username: parsed.u, jti: parsed.jti, exp: parsed.exp };
+  } catch {
+    return null;
+  }
 }
 
 function readValidAdminSession(req) {
   const token = extractBearerToken(req);
   if (!token) return null;
-  const session = ADMIN_SESSIONS.get(token);
-  if (!session) return null;
-  if (Date.now() > session.expiresAt) {
-    ADMIN_SESSIONS.delete(token);
-    return null;
-  }
-  return { token, username: session.username };
+  return verifyAdminSessionToken(token);
 }
 
 async function startServer() {
@@ -1499,8 +1564,10 @@ async function startServer() {
 
   app.post("/api/admin-auth/logout", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    const token = extractBearerToken(req);
-    if (token) ADMIN_SESSIONS.delete(token);
+    const session = readValidAdminSession(req);
+    if (session?.jti) {
+      REVOKED_SESSION_JTIS.set(session.jti, session.exp);
+    }
     return res.json({ ok: true });
   });
 
