@@ -298,8 +298,10 @@ function hasShopeeAffiliateCreds() {
   return Boolean(appId && secret);
 }
 
-const SHOPEE_MIN_INTERVAL_MS = 340;
-let shopeeRequestChain = Promise.resolve();
+const SHOPEE_MIN_INTERVAL_MS = 220;
+const shopeeHighPriorityQueue = [];
+const shopeeNormalQueue = [];
+let shopeeWorkerRunning = false;
 let shopeeLastCallAt = 0;
 let shopeeCooldownUntil = 0;
 
@@ -307,21 +309,45 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function scheduleShopeeRequest(task) {
-  const run = shopeeRequestChain.then(async () => {
-    const now = Date.now();
-    const waitUntil = Math.max(
-      shopeeLastCallAt + SHOPEE_MIN_INTERVAL_MS,
-      shopeeCooldownUntil
-    );
-    if (waitUntil > now) {
-      await sleepMs(waitUntil - now);
+async function pumpShopeeQueue() {
+  if (shopeeWorkerRunning) return;
+  shopeeWorkerRunning = true;
+  try {
+    while (shopeeHighPriorityQueue.length > 0 || shopeeNormalQueue.length > 0) {
+      const entry =
+        shopeeHighPriorityQueue.length > 0
+          ? shopeeHighPriorityQueue.shift()
+          : shopeeNormalQueue.shift();
+      if (!entry) continue;
+
+      const now = Date.now();
+      const waitUntil = Math.max(
+        shopeeLastCallAt + SHOPEE_MIN_INTERVAL_MS,
+        shopeeCooldownUntil
+      );
+      if (waitUntil > now) {
+        await sleepMs(waitUntil - now);
+      }
+      shopeeLastCallAt = Date.now();
+      try {
+        const result = await entry.task();
+        entry.resolve(result);
+      } catch (err) {
+        entry.reject(err);
+      }
     }
-    shopeeLastCallAt = Date.now();
-    return task();
+  } finally {
+    shopeeWorkerRunning = false;
+  }
+}
+
+function scheduleShopeeRequest(task, options = {}) {
+  const highPriority = Boolean(options?.highPriority);
+  return new Promise((resolve, reject) => {
+    const queue = highPriority ? shopeeHighPriorityQueue : shopeeNormalQueue;
+    queue.push({ task, resolve, reject });
+    void pumpShopeeQueue();
   });
-  shopeeRequestChain = run.catch(() => {});
-  return run;
 }
 
 function extractShopeeErrorCode(errMsg) {
@@ -339,7 +365,7 @@ async function executeShopeeGraphQLOnce(appId, secret, query, variables) {
     .digest("hex");
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 7500);
+  const timer = setTimeout(() => controller.abort(), 6000);
   try {
     const res = await fetch("https://open-api.affiliate.shopee.com.br/graphql", {
       method: "POST",
@@ -387,21 +413,33 @@ async function executeShopeeGraphQLOnce(appId, secret, query, variables) {
     };
   } catch (err) {
     clearTimeout(timer);
-    const msg = err instanceof Error ? err.message : "network_error";
+    const msg =
+      err && typeof err === "object" && err.name === "AbortError"
+        ? "Tempo esgotado na consulta à API da Shopee."
+        : err instanceof Error
+        ? err.message
+        : "network_error";
     return { ok: false, error: msg, errorCode: null, data: null, nodes: [] };
   }
 }
 
-async function callShopeeAffiliateGraphQL(query, variables = undefined, maxRetries = 1) {
+async function callShopeeAffiliateGraphQL(
+  query,
+  variables = undefined,
+  maxRetries = 1,
+  options = {}
+) {
   const { appId, secret } = getShopeeAffiliateCreds();
   if (!appId || !secret) {
     return { ok: false, error: "not_configured", errorCode: null, data: null, nodes: [] };
   }
 
+  const highPriority = Boolean(options?.highPriority);
   let lastResult = null;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const result = await scheduleShopeeRequest(() =>
-      executeShopeeGraphQLOnce(appId, secret, query, variables)
+    const result = await scheduleShopeeRequest(
+      () => executeShopeeGraphQLOnce(appId, secret, query, variables),
+      { highPriority }
     );
     lastResult = result;
     if (result.ok) {
@@ -414,7 +452,7 @@ async function callShopeeAffiliateGraphQL(query, variables = undefined, maxRetri
       result.errorCode === 10000 || /system\s*error/i.test(result.error || "");
 
     if (isRateLimit) {
-      shopeeCooldownUntil = Math.max(shopeeCooldownUntil, Date.now() + 2600);
+      shopeeCooldownUntil = Math.max(shopeeCooldownUntil, Date.now() + 2000);
       if (attempt < maxRetries) {
         continue;
       }
@@ -422,7 +460,7 @@ async function callShopeeAffiliateGraphQL(query, variables = undefined, maxRetri
     }
 
     if (isSystemErr) {
-      shopeeCooldownUntil = Math.max(shopeeCooldownUntil, Date.now() + 900);
+      shopeeCooldownUntil = Math.max(shopeeCooldownUntil, Date.now() + 700);
       if (attempt < maxRetries) {
         continue;
       }
@@ -643,6 +681,8 @@ async function fetchShopeeAffiliateOffer(itemId, options = {}) {
   const cleanShopId = /^\d{3,20}$/.test(String(options.shopId || "")) ? String(options.shopId) : null;
   const titleHint = typeof options.title === "string" ? options.title.trim() : "";
   const allowKeywordFallback = options.allowKeywordFallback !== false;
+  const highPriority = Boolean(options.highPriority);
+  const maxRetries = typeof options.maxRetries === "number" ? options.maxRetries : 1;
 
   const cacheKey = cleanItemId
     ? `item:${cleanItemId}`
@@ -667,7 +707,7 @@ async function fetchShopeeAffiliateOffer(itemId, options = {}) {
     // Attempt 1: direct itemId lookup (Int64)
     if (cleanItemId) {
       const q1 = `query { productOfferV2(itemId: ${cleanItemId}, limit: 5) { nodes { ${fields} } } }`;
-      const r1 = await callShopeeAffiliateGraphQL(q1);
+      const r1 = await callShopeeAffiliateGraphQL(q1, undefined, maxRetries, { highPriority });
       if (r1.nodes.length > 0) {
         const found =
           r1.nodes.find((n) => String(n.itemId) === cleanItemId) || r1.nodes[0];
@@ -679,9 +719,9 @@ async function fetchShopeeAffiliateOffer(itemId, options = {}) {
       }
 
       // Attempt 2: shopId + itemId lookup only if Attempt 1 succeeded cleanly with 0 results
-      if (!rateLimited && r1.ok && cleanShopId) {
+      if (!rateLimited && r1.ok && cleanShopId && !options.fastLookup) {
         const q2 = `query { productOfferV2(shopId: ${cleanShopId}, itemId: ${cleanItemId}, limit: 5) { nodes { ${fields} } } }`;
-        const r2 = await callShopeeAffiliateGraphQL(q2);
+        const r2 = await callShopeeAffiliateGraphQL(q2, undefined, maxRetries, { highPriority });
         if (r2.nodes.length > 0) {
           const found =
             r2.nodes.find((n) => String(n.itemId) === cleanItemId) || r2.nodes[0];
@@ -704,7 +744,9 @@ async function fetchShopeeAffiliateOffer(itemId, options = {}) {
         .join(" ");
       if (shortKeyword.length >= 4) {
         const q3 = `query SearchOffer($kw: String) { productOfferV2(keyword: $kw, limit: 20) { nodes { ${fields} } } }`;
-        const r3 = await callShopeeAffiliateGraphQL(q3, { kw: shortKeyword });
+        const r3 = await callShopeeAffiliateGraphQL(q3, { kw: shortKeyword }, maxRetries, {
+          highPriority,
+        });
         if (r3.nodes.length > 0) {
           if (cleanItemId) {
             const exactItem = r3.nodes.find((n) => String(n.itemId) === cleanItemId);
@@ -777,15 +819,21 @@ function sanitizeSubId(raw) {
     .slice(0, 32);
 }
 
-async function generateShopeeShortLink(originUrl, subIds = []) {
+async function generateShopeeShortLink(originUrl, subIds = [], options = {}) {
   const parsed = isAllowedMarketplaceUrl(originUrl);
   if (!parsed || detectPlatform(parsed.hostname) !== "Shopee") {
-    return { ok: false, shortLink: null, error: "Link Shopee inválido." };
+    return { ok: false, shortLink: null, error: "Link Shopee inválido.", errorCode: null };
   }
   if (!hasShopeeAffiliateCreds()) {
-    return { ok: false, shortLink: null, error: "API da Shopee não configurada no servidor." };
+    return {
+      ok: false,
+      shortLink: null,
+      error: "API da Shopee não configurada no servidor.",
+      errorCode: null,
+    };
   }
 
+  const highPriority = options?.highPriority !== false;
   const cleanSubIds = (Array.isArray(subIds) ? subIds : [])
     .map(sanitizeSubId)
     .filter(Boolean)
@@ -808,33 +856,49 @@ async function generateShopeeShortLink(originUrl, subIds = []) {
 
   const res =
     cleanSubIds.length > 0
-      ? await callShopeeAffiliateGraphQL(mutationWithSubIds, {
-          originUrl: parsed.toString(),
-          subIds: cleanSubIds,
-        })
-      : await callShopeeAffiliateGraphQL(simpleMutation, {
-          originUrl: parsed.toString(),
-        });
+      ? await callShopeeAffiliateGraphQL(
+          mutationWithSubIds,
+          {
+            originUrl: parsed.toString(),
+            subIds: cleanSubIds,
+          },
+          1,
+          { highPriority }
+        )
+      : await callShopeeAffiliateGraphQL(
+          simpleMutation,
+          {
+            originUrl: parsed.toString(),
+          },
+          1,
+          { highPriority }
+        );
 
   const shortLink = res?.data?.generateShortLink?.shortLink;
   if (typeof shortLink === "string" && isAllowedMarketplaceUrl(shortLink)) {
-    return { ok: true, shortLink: shortLink.trim(), error: null };
+    return { ok: true, shortLink: shortLink.trim(), error: null, errorCode: null };
   }
 
-  // Fallback without subIds only if Shopee rejected custom subIds (skip if rate-limited)
-  if (cleanSubIds.length > 0 && res?.errorCode !== 10030) {
-    const retryRes = await callShopeeAffiliateGraphQL(simpleMutation, {
-      originUrl: parsed.toString(),
-    });
+  // Fallback without subIds only if Shopee rejected custom subIds (skip if rate-limited or timed out)
+  if (cleanSubIds.length > 0 && res?.errorCode !== 10030 && res?.errorCode !== null) {
+    const retryRes = await callShopeeAffiliateGraphQL(
+      simpleMutation,
+      {
+        originUrl: parsed.toString(),
+      },
+      0,
+      { highPriority }
+    );
     const retryLink = retryRes?.data?.generateShortLink?.shortLink;
     if (typeof retryLink === "string" && isAllowedMarketplaceUrl(retryLink)) {
-      return { ok: true, shortLink: retryLink.trim(), error: null };
+      return { ok: true, shortLink: retryLink.trim(), error: null, errorCode: null };
     }
   }
 
   return {
     ok: false,
     shortLink: null,
+    errorCode: res?.errorCode ?? null,
     error:
       res?.errorCode === 10030
         ? "Limite temporário de consultas da API Shopee atingido. Aguarde alguns segundos e tente novamente."
@@ -1965,8 +2029,14 @@ async function startServer() {
       });
     }
 
+    let clientDisconnected = false;
+    req.on("close", () => {
+      clientDisconnected = true;
+    });
+
     try {
-      const entries = await runWithConcurrency(rawItems, 2, async (item) => {
+      const entries = await runWithConcurrency(rawItems, 1, async (item) => {
+        if (clientDisconnected) return null;
         const id = typeof item?.id === "string" ? item.id.slice(0, 128) : "";
         const rawUrl = typeof item?.url === "string" ? item.url.trim() : "";
         const titleHint = typeof item?.title === "string" ? item.title.trim().slice(0, 200) : "";
@@ -1997,7 +2067,9 @@ async function startServer() {
             }
           }
 
+          if (clientDisconnected) return null;
           const resolved = await resolveRedirectUrl(parsed);
+          if (clientDisconnected) return null;
           const idMatch =
             resolved.pathname.match(/-i\.(\d+)\.(\d+)/) ||
             resolved.pathname.match(/\/product\/(\d+)\/(\d+)/);
@@ -2008,6 +2080,8 @@ async function startServer() {
             shopId,
             title: titleHint,
             allowKeywordFallback: !itemId,
+            fastLookup: true,
+            maxRetries: 0,
           });
 
           const commissionRate = normalizeShopeeCommissionRate(apiOffer?.commissionRate);
@@ -2153,9 +2227,37 @@ async function startServer() {
           let title =
             pathSeg && !/^product$/i.test(pathSeg) ? prettifySlug(pathSeg) : "";
 
+          // Try canonical product URL first so the affiliate short link is generated immediately with high priority
+          const canonicalOriginUrl =
+            shopId && itemId
+              ? `https://shopee.com.br/product/${shopId}/${itemId}`
+              : resolved.toString();
+
+          let convertedLink = null;
+          let conversionMethod = "generateShortLink";
+          let lastError = null;
+          let lastErrorCode = null;
+
+          const primaryGen = await generateShopeeShortLink(
+            canonicalOriginUrl,
+            subId ? [subId] : [],
+            { highPriority: true }
+          );
+          if (primaryGen.ok && primaryGen.shortLink) {
+            convertedLink = primaryGen.shortLink;
+          } else {
+            lastError = primaryGen.error;
+            lastErrorCode = primaryGen.errorCode ?? null;
+          }
+
+          // Fast high-priority metadata lookup (title, price, image, commission, fallback offerLink)
           const apiOffer = await fetchShopeeAffiliateOffer(itemId, {
             shopId,
             title,
+            allowKeywordFallback: !itemId,
+            highPriority: true,
+            fastLookup: true,
+            maxRetries: 0,
           });
 
           if (apiOffer?.productName) {
@@ -2174,48 +2276,19 @@ async function startServer() {
               ? Number((pricing.price * commissionRate).toFixed(2))
               : null;
 
-          // Try canonical product URL first, then resolved URL if needed
-          const canonicalOriginUrl =
-            shopId && itemId
-              ? `https://shopee.com.br/product/${shopId}/${itemId}`
-              : resolved.toString();
-
-          let convertedLink = null;
-          let conversionMethod = "generateShortLink";
-          let lastError = null;
-
-          if (subId) {
-            const gen = await generateShopeeShortLink(canonicalOriginUrl, [subId]);
-            if (gen.ok && gen.shortLink) {
-              convertedLink = gen.shortLink;
-            } else {
-              lastError = gen.error;
-            }
-          }
-
           if (!convertedLink && apiOffer?.offerLink && isAllowedMarketplaceUrl(apiOffer.offerLink)) {
             convertedLink = String(apiOffer.offerLink).trim();
             conversionMethod = "productOfferV2";
           }
 
-          if (!convertedLink) {
-            const gen = await generateShopeeShortLink(
-              canonicalOriginUrl,
-              subId ? [subId] : ["ClubeAchadinhos"]
-            );
-            if (gen.ok && gen.shortLink) {
-              convertedLink = gen.shortLink;
-              conversionMethod = "generateShortLink";
-            } else {
-              lastError = gen.error || lastError;
-            }
-          }
-
-          if (!convertedLink && resolved.toString() !== canonicalOriginUrl) {
-            const genRaw = await generateShopeeShortLink(
-              resolved.toString(),
-              subId ? [subId] : []
-            );
+          if (
+            !convertedLink &&
+            lastErrorCode !== 10030 &&
+            resolved.toString() !== canonicalOriginUrl
+          ) {
+            const genRaw = await generateShopeeShortLink(resolved.toString(), [], {
+              highPriority: true,
+            });
             if (genRaw.ok && genRaw.shortLink) {
               convertedLink = genRaw.shortLink;
               conversionMethod = "generateShortLink";

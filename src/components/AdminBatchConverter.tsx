@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
@@ -89,6 +89,14 @@ export function AdminBatchConverter({
   const [publishing, setPublishing] = useState(false);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [copiedAll, setCopiedAll] = useState(false);
+  const convertAbortRef = useRef<AbortController | null>(null);
+  const cancelReasonRef = useRef<"user" | "timeout" | null>(null);
+
+  useEffect(() => {
+    return () => {
+      convertAbortRef.current?.abort();
+    };
+  }, []);
 
   const detectedLinks = useMemo(() => extractUrlsFromText(rawLinksText), [rawLinksText]);
   const convertedItems = useMemo(
@@ -98,6 +106,11 @@ export function AdminBatchConverter({
         .filter(({ item }) => item.status === "converted" && item.affiliateUrl),
     [results]
   );
+
+  const handleCancelConversion = () => {
+    cancelReasonRef.current = "user";
+    convertAbortRef.current?.abort();
+  };
 
   const handleConvertAll = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,14 +123,26 @@ export function AdminBatchConverter({
       return;
     }
 
+    convertAbortRef.current?.abort();
+    const controller = new AbortController();
+    convertAbortRef.current = controller;
+    cancelReasonRef.current = null;
+
     setConverting(true);
     setErrorMsg(null);
     setPublishedIndexes(new Set());
 
+    const linksToSend = detectedLinks.slice(0, 30);
+    const timeoutMs = Math.min(90000, Math.max(25000, linksToSend.length * 6000));
+    const timer = window.setTimeout(() => {
+      cancelReasonRef.current = "timeout";
+      controller.abort();
+    }, timeoutMs);
+
     try {
-      const linksToSend = detectedLinks.slice(0, 30);
       const res = await fetch("/api/admin/convert-links-batch", {
         method: "POST",
+        signal: controller.signal,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${adminSessionToken}`,
@@ -154,9 +179,21 @@ export function AdminBatchConverter({
       onShowToast(
         `${data.convertedCount || 0} de ${data.total || linksToSend.length} links convertidos na sua API Shopee!`
       );
-    } catch {
-      setErrorMsg("Falha de conexão ao converter os links. Tente novamente.");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setErrorMsg(
+          cancelReasonRef.current === "user"
+            ? "Conversão cancelada."
+            : "A API da Shopee demorou mais que o esperado para responder. Tente novamente agora."
+        );
+      } else {
+        setErrorMsg("Falha de conexão ao converter os links. Tente novamente.");
+      }
     } finally {
+      window.clearTimeout(timer);
+      if (convertAbortRef.current === controller) {
+        convertAbortRef.current = null;
+      }
       setConverting(false);
     }
   };
@@ -397,23 +434,36 @@ export function AdminBatchConverter({
               />
             </div>
 
-            <button
-              type="submit"
-              disabled={converting || detectedLinks.length === 0}
-              className="clube-sheen-btn px-6 py-3 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              <ArrowsClockwise
-                weight="bold"
-                className={`w-4.5 h-4.5 ${converting ? "animate-spin" : ""}`}
-              />
-              <span>
-                {converting
-                  ? `Convertendo ${Math.min(detectedLinks.length, 30)} links na API Shopee...`
-                  : `Converter ${Math.min(detectedLinks.length, 30) || ""} ${
-                      detectedLinks.length === 1 ? "Link" : "Links"
-                    } Agora`}
-              </span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {converting && (
+                <button
+                  type="button"
+                  onClick={handleCancelConversion}
+                  className="px-4 py-3 rounded-xl border border-line-strong bg-white hover:bg-surface-subtle text-xs font-extrabold text-ink-secondary cursor-pointer transition-colors"
+                >
+                  Cancelar
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={converting || detectedLinks.length === 0}
+                className="clube-sheen-btn px-6 py-3 rounded-xl text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                <ArrowsClockwise
+                  weight="bold"
+                  className={`w-4.5 h-4.5 ${converting ? "animate-spin" : ""}`}
+                />
+                <span>
+                  {converting
+                    ? `Convertendo ${Math.min(detectedLinks.length, 30)} ${
+                        detectedLinks.length === 1 ? "link" : "links"
+                      } na API Shopee...`
+                    : `Converter ${Math.min(detectedLinks.length, 30) || ""} ${
+                        detectedLinks.length === 1 ? "Link" : "Links"
+                      } Agora`}
+                </span>
+              </button>
+            </div>
           </div>
         </div>
 

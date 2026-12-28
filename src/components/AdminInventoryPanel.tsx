@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowSquareOut,
   ArrowsClockwise,
@@ -99,10 +99,15 @@ export function AdminInventoryPanel({
   const [searchQuery, setSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<SortOption>("number_asc");
   const [copiedSheet, setCopiedSheet] = useState(false);
+  const commissionsAbortRef = useRef<AbortController | null>(null);
 
   const fetchCommissions = useCallback(
     async (forceRefresh = false) => {
       if (!adminSessionToken || allProducts.length === 0) return;
+      commissionsAbortRef.current?.abort();
+      const controller = new AbortController();
+      commissionsAbortRef.current = controller;
+
       setLoadingCommissions(true);
       try {
         const items = allProducts
@@ -122,6 +127,7 @@ export function AdminInventoryPanel({
 
         const res = await fetch("/api/admin/shopee-commissions", {
           method: "POST",
+          signal: controller.signal,
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${adminSessionToken}`,
@@ -151,20 +157,29 @@ export function AdminInventoryPanel({
         if (forceRefresh) {
           onShowToast("Comissões atualizadas direto da API Oficial da Shopee.");
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
         onShowToast("Erro de conexão ao consultar comissões na Shopee.");
       } finally {
-        setLoadingCommissions(false);
+        if (commissionsAbortRef.current === controller) {
+          commissionsAbortRef.current = null;
+          setLoadingCommissions(false);
+        }
       }
     },
     [adminSessionToken, allProducts, onShowToast]
   );
 
-  // Auto-load live commissions once when entering the panel
+  // Auto-load live commissions once when entering the panel; abort on tab unmount
   useEffect(() => {
     if (adminSessionToken && allProducts.length > 0 && lastCheckedAt === null) {
       void fetchCommissions(false);
     }
+    return () => {
+      commissionsAbortRef.current?.abort();
+    };
   }, [adminSessionToken, allProducts.length, lastCheckedAt, fetchCommissions]);
 
   const clicksByProductId = useMemo(() => {
