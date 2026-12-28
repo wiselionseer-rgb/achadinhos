@@ -1209,12 +1209,83 @@ async function resolveRedirectUrl(parsedUrl) {
   }
 }
 
+const STORE_DIR = path.resolve(APP_ROOT, "data");
+const ADMIN_AUTH_STORE_FILE = path.resolve(STORE_DIR, "admin-auth.json");
+const CATALOG_STORE_FILE = path.resolve(STORE_DIR, "admin-catalog.json");
+const CLICKS_STORE_FILE = path.resolve(STORE_DIR, "click-events.json");
+
+function ensureStoreFileConfined(filePath) {
+  const resolved = path.resolve(filePath);
+  if (!resolved.startsWith(STORE_DIR + path.sep)) {
+    throw new Error("Invalid store path");
+  }
+  if (!fs.existsSync(STORE_DIR)) {
+    fs.mkdirSync(STORE_DIR, { recursive: true });
+  }
+  return resolved;
+}
+
+function readJsonStore(filePath, fallback) {
+  try {
+    const safe = ensureStoreFileConfined(filePath);
+    if (!fs.existsSync(safe)) return fallback;
+    const raw = fs.readFileSync(safe, "utf-8");
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStoreAtomic(filePath, data) {
+  const safe = ensureStoreFileConfined(filePath);
+  const tmp = `${safe}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+  fs.renameSync(tmp, safe);
+}
+
 const ADMIN_SESSIONS = new Map();
 const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const ADMIN_LOGIN_ATTEMPTS = new Map();
 const ADMIN_RATE_WINDOW_MS = 15 * 60 * 1000;
 const ADMIN_MAX_ATTEMPTS = 8;
 let claimedAdminCredential = null;
+
+function loadPersistedAdminCredential() {
+  if (claimedAdminCredential) return claimedAdminCredential;
+  const raw = readJsonStore(ADMIN_AUTH_STORE_FILE, null);
+  if (
+    raw &&
+    typeof raw.username === "string" &&
+    raw.username.trim().length >= 2 &&
+    typeof raw.saltHex === "string" &&
+    /^[a-f0-9]{32}$/i.test(raw.saltHex) &&
+    typeof raw.hashHex === "string" &&
+    /^[a-f0-9]{128}$/i.test(raw.hashHex)
+  ) {
+    claimedAdminCredential = {
+      username: raw.username.trim().slice(0, 64),
+      salt: Buffer.from(raw.saltHex, "hex"),
+      hash: Buffer.from(raw.hashHex, "hex"),
+    };
+    return claimedAdminCredential;
+  }
+  return null;
+}
+
+function savePersistedAdminCredential(username, salt, hash) {
+  claimedAdminCredential = { username, salt, hash };
+  try {
+    writeJsonStoreAtomic(ADMIN_AUTH_STORE_FILE, {
+      username,
+      saltHex: salt.toString("hex"),
+      hashHex: hash.toString("hex"),
+      createdAtMs: Date.now(),
+    });
+  } catch {
+    // Keep in-memory credential if filesystem is read-only
+  }
+}
 
 function getEnvAdminCreds() {
   const password = (process.env.ADMIN_PASSWORD || "").trim();
@@ -1331,7 +1402,8 @@ async function startServer() {
     res.setHeader("Cache-Control", "no-store");
     const envCreds = getEnvAdminCreds();
     const envConfigured = Boolean(envCreds);
-    const needsSetup = !envConfigured && !claimedAdminCredential;
+    const claimed = envConfigured ? null : loadPersistedAdminCredential();
+    const needsSetup = !envConfigured && !claimed;
     const session = readValidAdminSession(req);
     return res.json({
       authenticated: Boolean(session),
@@ -1343,7 +1415,7 @@ async function startServer() {
 
   app.post("/api/admin-auth/setup", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    if (getEnvAdminCreds() || claimedAdminCredential) {
+    if (getEnvAdminCreds() || loadPersistedAdminCredential()) {
       return res.status(403).json({
         error: "As credenciais do ADM já estão configuradas no servidor.",
       });
@@ -1359,7 +1431,7 @@ async function startServer() {
     }
 
     const { salt, hash } = hashAdminPassword(rawPass);
-    claimedAdminCredential = { username: rawUser, salt, hash };
+    savePersistedAdminCredential(rawUser, salt, hash);
     const token = createAdminSession(rawUser);
     return res.json({
       authenticated: true,
@@ -1378,7 +1450,8 @@ async function startServer() {
     }
 
     const envCreds = getEnvAdminCreds();
-    if (!envCreds && !claimedAdminCredential) {
+    const claimed = envCreds ? null : loadPersistedAdminCredential();
+    if (!envCreds && !claimed) {
       return res.status(409).json({
         error: "Defina o login e a senha de primeiro acesso do ADM.",
         needsSetup: true,
@@ -1400,14 +1473,14 @@ async function startServer() {
       const passOk = safeEqualText(rawPass, envCreds.password);
       ok = userOk && passOk;
       resolvedUser = envCreds.username;
-    } else if (claimedAdminCredential) {
+    } else if (claimed) {
       const userOk = safeEqualText(
         rawUser.toUpperCase(),
-        claimedAdminCredential.username.toUpperCase()
+        claimed.username.toUpperCase()
       );
-      const passOk = verifyClaimedPassword(rawPass, claimedAdminCredential);
+      const passOk = verifyClaimedPassword(rawPass, claimed);
       ok = userOk && passOk;
-      resolvedUser = claimedAdminCredential.username;
+      resolvedUser = claimed.username;
     }
 
     if (!ok) {
@@ -1432,9 +1505,6 @@ async function startServer() {
   });
 
   // ==================== SERVER-SIDE ADMIN CATALOG & CLICKS STORE ====================
-  const STORE_DIR = path.resolve(APP_ROOT, "data");
-  const CATALOG_STORE_FILE = path.resolve(STORE_DIR, "admin-catalog.json");
-  const CLICKS_STORE_FILE = path.resolve(STORE_DIR, "click-events.json");
   const VALID_STORE_CATEGORIES = new Set([
     "roupas",
     "beleza",
@@ -1466,36 +1536,6 @@ async function startServer() {
     "search_number",
   ]);
   const CLICK_RATE_MAP = new Map();
-
-  function ensureStoreFileConfined(filePath) {
-    const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(STORE_DIR + path.sep)) {
-      throw new Error("Invalid store path");
-    }
-    if (!fs.existsSync(STORE_DIR)) {
-      fs.mkdirSync(STORE_DIR, { recursive: true });
-    }
-    return resolved;
-  }
-
-  function readJsonStore(filePath, fallback) {
-    try {
-      const safe = ensureStoreFileConfined(filePath);
-      if (!fs.existsSync(safe)) return fallback;
-      const raw = fs.readFileSync(safe, "utf-8");
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : fallback;
-    } catch {
-      return fallback;
-    }
-  }
-
-  function writeJsonStoreAtomic(filePath, data) {
-    const safe = ensureStoreFileConfined(filePath);
-    const tmp = `${safe}.${process.pid}.${Date.now()}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
-    fs.renameSync(tmp, safe);
-  }
 
   function isSafeHttpsUrlStr(raw) {
     if (typeof raw !== "string") return false;

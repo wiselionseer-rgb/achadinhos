@@ -1320,11 +1320,11 @@ export function AdminDashboardView({
 
             {credNeedsSetup && !credEnvConfigured && (
               <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/35 text-[#92400E] text-xs leading-relaxed">
-                <p className="font-bold text-[#78350F]">Configuração inicial segura</p>
+                <p className="font-bold text-[#78350F]">Cadastro único do ADM neste servidor</p>
                 <p className="mt-1">
-                  Defina seu login e senha agora para testar no preview. Para deixar fixo em produção
-                  (Hostinger e AI Studio), cadastre as variáveis{" "}
-                  <strong className="font-mono">ADMIN_USERNAME</strong> e{" "}
+                  Digite abaixo o login e a senha que deseja usar. Eles ficam salvos com criptografia
+                  neste servidor e não serão pedidos novamente. Para fixar também nas configurações da
+                  hospedagem, defina <strong className="font-mono">ADMIN_USERNAME</strong> e{" "}
                   <strong className="font-mono">ADMIN_PASSWORD</strong> nos Secrets / Variáveis de
                   Ambiente.
                 </p>
