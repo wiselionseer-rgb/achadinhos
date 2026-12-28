@@ -1,0 +1,8 @@
+{
+  "name": "achadinhos",
+  "description": "Facilitando o acesso seguro, legal e humanizado ao tratamento com Cannabis Medicinal no Brasil. Da semente ao paciente.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

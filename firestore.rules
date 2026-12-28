@@ -1,0 +1,207 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== PRIMITIVE HELPERS ====================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    // Pure token-based bootstrap admin check (zero DB reads — safe for allow list)
+    function isBootstrapAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'lucasdanieltrader@gmail.com';
+    }
+
+    // Full admin check for single-document operations
+    function isAdmin() {
+      return isBootstrapAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidCategory(cat) {
+      return cat is string && cat in ['roupas', 'beleza', 'casa', 'tech', 'cozinha', 'moda', 'organizacao'];
+    }
+
+    function isValidPlatform(plat) {
+      return plat is string && plat in ['Shopee', 'Mercado Livre'];
+    }
+
+    function isValidStoreBadge(badge) {
+      return badge is string && badge in ['Loja Oficial', 'Indicado', 'Verificado'];
+    }
+
+    function isValidEventType(t) {
+      return t is string && t in ['view', 'buy_click', 'bag_add'];
+    }
+
+    function isValidClickSource(s) {
+      return s is string && s in ['home_card', 'product_page', 'product_photo', 'bag_drawer', 'category_grid', 'hero_banner', 'search_number'];
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidProduct(data) {
+      return data.keys().hasAll([
+          'productNumber', 'slug', 'title', 'shortTitle',
+          'category', 'categoryLabel', 'subcategoryLabel',
+          'platform', 'affiliateUrl', 'image', 'gallery',
+          'hasMarketplaceVideo', 'price', 'originalPrice', 'discountPercent',
+          'storeName', 'storeBadge', 'freeShipping', 'isFullDelivery',
+          'shippingVerified', 'rotateAsAd', 'isFlashDeal', 'adHeadline',
+          'curatorNote', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'productNumber', 'slug', 'title', 'shortTitle',
+          'category', 'categoryLabel', 'subcategoryLabel',
+          'platform', 'affiliateUrl', 'image', 'gallery', 'videoUrl',
+          'hasMarketplaceVideo', 'price', 'originalPrice', 'discountPercent',
+          'storeName', 'storeBadge', 'freeShipping', 'isFullDelivery',
+          'shippingVerified', 'rotateAsAd', 'isFlashDeal', 'adHeadline',
+          'curatorNote', 'active', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.productNumber is int && data.productNumber >= 1 && data.productNumber <= 999999
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 160 && data.slug.matches('^[a-z0-9-]+$')
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.shortTitle is string && data.shortTitle.size() >= 2 && data.shortTitle.size() <= 100
+        && isValidCategory(data.category)
+        && data.categoryLabel is string && data.categoryLabel.size() >= 2 && data.categoryLabel.size() <= 60
+        && data.subcategoryLabel is string && data.subcategoryLabel.size() >= 2 && data.subcategoryLabel.size() <= 80
+        && isValidPlatform(data.platform)
+        && data.affiliateUrl is string && data.affiliateUrl.size() >= 10 && data.affiliateUrl.size() <= 2048 && data.affiliateUrl.matches('^https://.*')
+        && data.image is string && data.image.size() >= 1 && data.image.size() <= 200000
+        && data.gallery is list && data.gallery.size() >= 1 && data.gallery.size() <= 6 && data.gallery[0] is string && data.gallery[0].size() >= 1 && data.gallery[0].size() <= 200000
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 2048 && (data.videoUrl == '' || data.videoUrl.matches('^https://.*'))))
+        && data.hasMarketplaceVideo is bool
+        && data.price is number && data.price >= 0 && data.price <= 500000
+        && data.originalPrice is number && data.originalPrice >= 0 && data.originalPrice <= 500000
+        && data.discountPercent is int && data.discountPercent >= 0 && data.discountPercent <= 99
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 120
+        && isValidStoreBadge(data.storeBadge)
+        && data.freeShipping is bool
+        && data.isFullDelivery is bool
+        && data.shippingVerified is bool
+        && data.rotateAsAd is bool
+        && data.isFlashDeal is bool
+        && data.adHeadline is string && data.adHeadline.size() <= 120
+        && data.curatorNote is string && data.curatorNote.size() <= 600
+        && data.active is bool
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClickEvent(data) {
+      return data.keys().hasAll([
+          'productId', 'productNumber', 'productTitle',
+          'platform', 'category', 'eventType', 'source', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'productId', 'productNumber', 'productTitle',
+          'platform', 'category', 'eventType', 'source', 'createdAt'
+        ])
+        && isValidId(data.productId)
+        && data.productNumber is int && data.productNumber >= 1 && data.productNumber <= 999999
+        && data.productTitle is string && data.productTitle.size() >= 1 && data.productTitle.size() <= 240
+        && isValidPlatform(data.platform)
+        && isValidCategory(data.category)
+        && isValidEventType(data.eventType)
+        && isValidClickSource(data.source)
+        && data.createdAt is timestamp
+        && data.createdAt == request.time;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 254
+        && data.role == 'admin'
+        && data.createdAt is timestamp;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // 1. Products Catalog
+    match /products/{productId} {
+      allow get: if isValidId(productId) && (isAdmin() || (resource != null && existing().active == true));
+      allow list: if isBootstrapAdmin() || existing().active == true;
+
+      allow create: if isSignedIn()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(productId)
+        && isValidProduct(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'productNumber', 'slug', 'title', 'shortTitle',
+          'category', 'categoryLabel', 'subcategoryLabel',
+          'platform', 'affiliateUrl', 'image', 'gallery', 'videoUrl',
+          'hasMarketplaceVideo', 'price', 'originalPrice', 'discountPercent',
+          'storeName', 'storeBadge', 'freeShipping', 'isFullDelivery',
+          'shippingVerified', 'rotateAsAd', 'isFlashDeal', 'adHeadline',
+          'curatorNote', 'active', 'updatedAt'
+        ])
+        && isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
+    }
+
+    // 2. Click Analytics Events (Append-Only by Visitors, Read/Manage Only by Admin)
+    match /click_events/{eventId} {
+      allow create: if isValidId(eventId) && isValidClickEvent(incoming());
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isBootstrapAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(eventId) && isAdmin();
+    }
+
+    // 3. Admin Registry (PII Isolated)
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (request.auth.uid == adminUid || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isSignedIn()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == request.time
+        && isBootstrapAdmin();
+      allow update: if isSignedIn()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'role'])
+        && isBootstrapAdmin();
+      allow delete: if isSignedIn() && isValidId(adminUid) && isBootstrapAdmin();
+    }
+  }
+}

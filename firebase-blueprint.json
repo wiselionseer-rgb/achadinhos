@@ -1,0 +1,282 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product published by the admin from a Shopee or Mercado Livre link, assigned a unique searchable productNumber and category.",
+      "type": "object",
+      "properties": {
+        "productNumber": {
+          "type": "integer",
+          "description": "Unique numeric code (1 to 999999) used by visitors to search products quickly (e.g. #001, #015)."
+        },
+        "slug": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160,
+          "pattern": "^[a-z0-9-]+$",
+          "description": "URL-safe slug for deep-linking (?produto=...)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 240,
+          "description": "Full product title."
+        },
+        "shortTitle": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Short display title for compact cards."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["roupas", "beleza", "casa", "tech", "cozinha", "moda", "organizacao"],
+          "description": "Auto-detected or admin-assigned category ID."
+        },
+        "categoryLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Human-readable category name."
+        },
+        "subcategoryLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Human-readable subcategory name."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["Shopee", "Mercado Livre"],
+          "description": "Marketplace platform."
+        },
+        "affiliateUrl": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2048,
+          "pattern": "^https://",
+          "description": "Official Shopee or Mercado Livre affiliate URL."
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000,
+          "description": "Primary product image URL, proxy path, or compressed data URI."
+        },
+        "gallery": {
+          "type": "array",
+          "description": "Up to 6 product images."
+        },
+        "videoUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "Optional HTTPS video URL."
+        },
+        "hasMarketplaceVideo": {
+          "type": "boolean",
+          "description": "Whether the source listing has a video."
+        },
+        "price": {
+          "type": "number",
+          "description": "Current promotional price in BRL."
+        },
+        "originalPrice": {
+          "type": "number",
+          "description": "Original reference price in BRL."
+        },
+        "discountPercent": {
+          "type": "integer",
+          "description": "Discount percentage (0 to 99)."
+        },
+        "storeName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Seller or store display name."
+        },
+        "storeBadge": {
+          "type": "string",
+          "enum": ["Loja Oficial", "Indicado", "Verificado"],
+          "description": "Seller verification tier."
+        },
+        "freeShipping": {
+          "type": "boolean",
+          "description": "Confirmed free shipping status."
+        },
+        "isFullDelivery": {
+          "type": "boolean",
+          "description": "Confirmed FULL delivery status."
+        },
+        "shippingVerified": {
+          "type": "boolean",
+          "description": "Whether shipping info was verified live from marketplace API."
+        },
+        "rotateAsAd": {
+          "type": "boolean",
+          "description": "Whether this product rotates as a featured hero banner ad."
+        },
+        "isFlashDeal": {
+          "type": "boolean",
+          "description": "Whether this product appears in Ofertas Relâmpago."
+        },
+        "adHeadline": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional promotional banner headline."
+        },
+        "curatorNote": {
+          "type": "string",
+          "maxLength": 600,
+          "description": "Curator note shown on product details."
+        },
+        "active": {
+          "type": "boolean",
+          "description": "When true, visible on the public storefront; when false, hidden/archived."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Admin UID who created this document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": [
+        "productNumber",
+        "slug",
+        "title",
+        "shortTitle",
+        "category",
+        "categoryLabel",
+        "subcategoryLabel",
+        "platform",
+        "affiliateUrl",
+        "image",
+        "gallery",
+        "hasMarketplaceVideo",
+        "price",
+        "originalPrice",
+        "discountPercent",
+        "storeName",
+        "storeBadge",
+        "freeShipping",
+        "isFullDelivery",
+        "shippingVerified",
+        "rotateAsAd",
+        "isFlashDeal",
+        "adHeadline",
+        "curatorNote",
+        "active",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClickEvent": {
+      "title": "ClickEvent",
+      "description": "Append-only click analytics record created when a visitor views a product, clicks through to Shopee/Mercado Livre, or adds to bag.",
+      "type": "object",
+      "properties": {
+        "productId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target product ID."
+        },
+        "productNumber": {
+          "type": "integer",
+          "description": "Product numeric code at the time of click."
+        },
+        "productTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240,
+          "description": "Product title snapshot for reporting."
+        },
+        "platform": {
+          "type": "string",
+          "enum": ["Shopee", "Mercado Livre"],
+          "description": "Target marketplace platform."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["roupas", "beleza", "casa", "tech", "cozinha", "moda", "organizacao"],
+          "description": "Product category ID."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": ["view", "buy_click", "bag_add"],
+          "description": "Interaction type tracked."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["home_card", "product_page", "product_photo", "bag_drawer", "category_grid", "hero_banner", "search_number"],
+          "description": "Storefront surface where the click originated."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the interaction."
+        }
+      },
+      "required": [
+        "productId",
+        "productNumber",
+        "productTitle",
+        "platform",
+        "category",
+        "eventType",
+        "source",
+        "createdAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Registry of authorized administrators.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified admin email."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Fixed admin role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Published affiliate products with sequential productNumber and auto-assigned categories."
+    },
+    "/click_events/{eventId}": {
+      "schema": { "$ref": "#/entities/ClickEvent" },
+      "description": "Append-only click analytics events for the Admin dashboard."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin registry."
+    }
+  }
+}

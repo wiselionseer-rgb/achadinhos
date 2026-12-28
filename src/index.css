@@ -1,0 +1,223 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Figtree", system-ui, -apple-system, sans-serif;
+  --font-promo: "Barlow Condensed", "Figtree", system-ui, sans-serif;
+  --font-sans: "Figtree", system-ui, -apple-system, sans-serif;
+  --font-mono: "Figtree", system-ui, -apple-system, sans-serif;
+
+  /* Unified Shopee Orange + Mercado Livre Yellow Hybrid Marketplace Palette (100% Unisex) */
+  --color-canvas: #f5f5f5;
+  --color-canvas-muted: #ebebeb;
+  --color-surface: #ffffff;
+  --color-surface-subtle: #fafafa;
+  --color-ink: #1a2138;
+  --color-ink-secondary: #4a5268;
+  --color-ink-soft: #4a5268;
+  --color-ink-muted: #767d92;
+  --color-line: #e6e7ec;
+  --color-line-strong: #d1d4de;
+
+  /* Shopee Iconic Ember Orange Primary */
+  --color-berry: #ee4d2d;
+  --color-berry-dark: #c93417;
+  --color-berry-light: #ff6b35;
+  --color-berry-bright: #ff7337;
+  --color-berry-soft: #fff1ed;
+
+  /* Mercado Livre Iconic Sun Yellow Accent */
+  --color-gold: #f0b800;
+  --color-gold-bright: #ffe600;
+  --color-gold-soft: #fffbe0;
+  --color-gold-deep: #7a5800;
+  --color-gold-ink: #1a2138;
+
+  /* Retail Semantic Signals (Mercado Livre FULL Emerald & Brand Anchors) */
+  --color-deal-green: #00a650;
+  --color-deal-green-soft: #e6f7ee;
+  --color-shopee-orange: #ee4d2d;
+  --color-ml-yellow: #ffe600;
+  --color-ml-blue: #2d3277;
+}
+
+@layer base {
+  html {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans antialiased selection:bg-berry selection:text-white;
+    overflow-x: hidden;
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+
+  h1,
+  h2,
+  h3 {
+    @apply font-display text-ink;
+    letter-spacing: -0.02em;
+    text-wrap: balance;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--color-berry);
+    outline-offset: 2px;
+  }
+}
+
+.font-promo {
+  font-family: var(--font-promo);
+  letter-spacing: 0.01em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.hide-scrollbar::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.hide-scrollbar,
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Signature Hybrid Shopee Orange -> Warm Ember Header paired with Mercado Livre Yellow accents */
+.clube-header-bg {
+  background: linear-gradient(102deg, #d63516 0%, #ee4d2d 56%, #ff6a2b 100%);
+}
+
+/* Crisp Marketplace Card Elevation */
+.market-card {
+  background-color: #ffffff;
+  border: 1px solid rgba(26, 33, 56, 0.08);
+  box-shadow: 0 1px 2px rgba(26, 33, 56, 0.04);
+  transition:
+    transform 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 240ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease;
+}
+
+.market-card:hover {
+  border-color: rgba(238, 77, 45, 0.5);
+  box-shadow:
+    0 14px 30px -10px rgba(238, 77, 45, 0.18),
+    0 4px 10px -4px rgba(26, 33, 56, 0.06);
+}
+
+/* Metallic sheen sweep on primary campaign buttons */
+@keyframes button-sheen {
+  0% {
+    transform: translateX(-140%) skewX(-20deg);
+  }
+  38%,
+  100% {
+    transform: translateX(280%) skewX(-20deg);
+  }
+}
+
+.clube-sheen-btn {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(100deg, #d63516 0%, #ee4d2d 55%, #ff6829 100%);
+  color: #ffffff;
+  box-shadow: 0 6px 18px -6px rgba(238, 77, 45, 0.52);
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 180ms ease,
+    filter 180ms ease;
+}
+
+.clube-sheen-btn:hover {
+  filter: brightness(1.05);
+  box-shadow: 0 10px 24px -6px rgba(238, 77, 45, 0.6);
+}
+
+.clube-sheen-btn:active {
+  transform: scale(0.98);
+}
+
+.clube-sheen-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 38%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.38),
+    transparent
+  );
+  transform: translateX(-140%) skewX(-20deg);
+  pointer-events: none;
+  animation: button-sheen 3.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Live promo marquee ribbon */
+@keyframes promo-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-promo-marquee {
+  display: flex;
+  width: max-content;
+  animation: promo-marquee 26s linear infinite;
+}
+
+.animate-promo-marquee:hover {
+  animation-play-state: paused;
+}
+
+/* Flash bar shimmer */
+@keyframes flash-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.flash-bar-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.45),
+    transparent
+  );
+  animation: flash-shimmer 2.4s ease-in-out infinite;
+}
+
+/* Ticket dashed coupon cut (Shopee Orange + ML Yellow tint) */
+.coupon-ticket {
+  background: linear-gradient(135deg, #fffdf2 0%, #fff1ed 100%);
+  border: 1.5px dashed rgba(238, 77, 45, 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .clube-sheen-btn::after,
+  .animate-promo-marquee,
+  .flash-bar-shimmer::after {
+    animation: none;
+  }
+}
