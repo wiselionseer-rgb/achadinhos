@@ -295,7 +295,7 @@ export function AdminBatchConverter({
       );
       onPublishedToCatalog?.();
     } catch {
-      onShowToast("Erro ao publicar alguns produtos no banco. Verifique sua conexão Google ADM.");
+      onShowToast("Erro ao publicar alguns produtos. Verifique seu acesso ADM e tente novamente.");
     } finally {
       setPublishing(false);
     }

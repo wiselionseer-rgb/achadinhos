@@ -12,7 +12,6 @@ import {
   CursorClick,
   Eye,
   EyeSlash,
-  GoogleLogo,
   Hash,
   Image as ImageIcon,
   Key,
@@ -49,11 +48,8 @@ import {
   formatProductPrice,
 } from "../data/achadinhosCatalog";
 import {
-  ADMIN_EMAIL,
   deleteAdminProduct,
-  isAuthorizedAdmin,
   saveAdminProduct,
-  signInAdminWithGoogle,
   signOutAdmin,
   type FirestoreAdminProduct,
   type StoredClickEvent,
@@ -65,7 +61,6 @@ import { parseProductVideo } from "../utils/videoEmbed";
 
 interface AdminDashboardViewProps {
   user: User | null;
-  authReady: boolean;
   adminSessionToken: string | null;
   adminSessionUser: string | null;
   onAdminSessionAuthenticated: (token: string, username: string) => void;
@@ -179,7 +174,6 @@ function formatRelativeTime(ms: number): string {
 
 export function AdminDashboardView({
   user,
-  authReady,
   adminSessionToken,
   adminSessionUser,
   onAdminSessionAuthenticated,
@@ -191,11 +185,7 @@ export function AdminDashboardView({
   onInspectProduct,
   onShowToast,
 }: AdminDashboardViewProps) {
-  const isAdmin = isAuthorizedAdmin(user);
-
   const [activeTab, setActiveTab] = useState<AdminTab>("overview");
-  const [authLoading, setAuthLoading] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
 
   // Server-verified Login + Password gate state (token stays strictly in parent React memory)
   const [credStatusLoading, setCredStatusLoading] = useState(true);
@@ -373,7 +363,9 @@ export function AdminDashboardView({
     } catch {
       // Best-effort server token revocation
     }
-    await signOutAdmin();
+    if (user) {
+      await signOutAdmin().catch(() => {});
+    }
     onShowToast("Sessão de ADM encerrada.");
   };
 
@@ -459,29 +451,6 @@ export function AdminDashboardView({
   }, [firestoreProducts]);
 
   // ==================== HANDLERS ====================
-
-  const handleGoogleLogin = async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      const signedUser = await signInAdminWithGoogle();
-      if (!isAuthorizedAdmin(signedUser)) {
-        setAuthError(
-          `A conta ${signedUser.email || "informada"} não tem permissão de administrador. Entre com ${ADMIN_EMAIL}.`
-        );
-      } else {
-        onShowToast("Bem-vindo à Área de ADM!");
-      }
-    } catch (err) {
-      setAuthError(
-        err instanceof Error && err.message.includes("popup-closed")
-          ? "Janela de login fechada antes da conclusão."
-          : "Não foi possível entrar com o Google. Tente novamente."
-      );
-    } finally {
-      setAuthLoading(false);
-    }
-  };
 
   const resetForm = () => {
     setEditingId(null);
@@ -1494,122 +1463,6 @@ export function AdminDashboardView({
     );
   }
 
-  if (!authReady) {
-    return (
-      <div className="max-w-[1240px] mx-auto px-4 py-20 text-center">
-        <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-line text-sm font-bold text-ink-secondary">
-          Carregando painel administrativo...
-        </div>
-      </div>
-    );
-  }
-
-  // STEP 2: Authorized Firebase Google session required to write to Firestore safely
-  if (!isAdmin) {
-    return (
-      <div className="max-w-[540px] mx-auto px-4 py-12 sm:py-16">
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="rounded-2xl bg-white border border-line shadow-lg overflow-hidden"
-        >
-          <div className="px-6 py-5 clube-header-bg text-white flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <div className="w-11 h-11 rounded-xl bg-gold-bright text-gold-ink flex items-center justify-center shadow-sm">
-                <ShieldCheck weight="fill" className="w-6 h-6" />
-              </div>
-              <div>
-                <h1 className="font-display text-xl font-black leading-tight">
-                  Etapa 2 · Conectar Banco de Dados
-                </h1>
-                <p className="text-xs text-white/85">
-                  Confirme sua conta Google autorizada para liberar gravação de produtos
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div className="p-6 space-y-5">
-            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-deal-green/30 text-deal-green text-xs font-bold flex items-center gap-2">
-              <CheckCircle weight="fill" className="w-4.5 h-4.5 shrink-0" />
-              <span>
-                Login ADM ({adminSessionUser || "ADM"}) verificado. Agora conecte o banco abaixo.
-              </span>
-            </div>
-
-            {user && !isAdmin && (
-              <div className="p-3.5 rounded-xl bg-berry-soft border border-berry/25 text-berry text-xs font-semibold flex items-start gap-2.5">
-                <WarningCircle weight="fill" className="w-4.5 h-4.5 shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-bold">Conta não autorizada ({user.email})</p>
-                  <p className="mt-0.5 text-berry/90">
-                    Apenas o administrador autorizado ({ADMIN_EMAIL}) pode salvar alterações no banco.
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {authError && (
-              <div className="p-3.5 rounded-xl bg-berry-soft border border-berry/25 text-berry text-xs font-semibold flex items-center gap-2">
-                <WarningCircle weight="fill" className="w-4.5 h-4.5 shrink-0" />
-                <span>{authError}</span>
-              </div>
-            )}
-
-            <div className="space-y-2 text-sm text-ink-secondary">
-              <p className="font-semibold text-ink">O que você gerencia aqui:</p>
-              <ul className="space-y-1.5 text-xs">
-                <li className="flex items-center gap-2">
-                  <CheckCircle weight="fill" className="w-4 h-4 text-deal-green shrink-0" />
-                  <span>Cola o link da Shopee ou Mercado Livre e o site identifica e organiza na categoria automaticamente</span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle weight="fill" className="w-4 h-4 text-deal-green shrink-0" />
-                  <span>Numera cada produto (#001, #002...) para seus seguidores buscarem pelo número</span>
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle weight="fill" className="w-4 h-4 text-deal-green shrink-0" />
-                  <span>Acompanha em tempo real os produtos mais clicados e taxa de conversão</span>
-                </li>
-              </ul>
-            </div>
-
-            <div className="flex flex-col gap-2.5 pt-1">
-              <button
-                type="button"
-                disabled={authLoading}
-                onClick={handleGoogleLogin}
-                className="w-full py-3.5 px-5 rounded-xl bg-ink hover:bg-berry text-white text-sm font-extrabold inline-flex items-center justify-center gap-2.5 shadow-md transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <GoogleLogo weight="bold" className="w-5 h-5 text-gold-bright" />
-                <span>
-                  {authLoading ? "Conectando..." : "Conectar conta Google ADM"}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => void handleFullAdminLogout()}
-                className="w-full py-2.5 px-4 rounded-xl border border-line-strong text-xs font-bold text-ink-secondary hover:text-berry cursor-pointer"
-              >
-                Sair do Login ADM
-              </button>
-
-              <button
-                type="button"
-                onClick={onBackHome}
-                className="w-full py-2.5 px-4 rounded-xl bg-surface-subtle hover:bg-line/70 text-xs font-bold text-ink inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
-                <span>Voltar para a Vitrine</span>
-              </button>
-            </div>
-          </div>
-        </motion.div>
-      </div>
-    );
-  }
-
   // ==================== AUTHORIZED ADMIN WORKSPACE ====================
 
   return (
@@ -1626,12 +1479,11 @@ export function AdminDashboardView({
                 Painel Administrativo · Clube de Achadinhos
               </h1>
               <span className="px-2 py-0.5 rounded bg-deal-green text-white text-[10px] font-extrabold uppercase">
-                Banco Conectado
+                Acesso ADM Ativo
               </span>
             </div>
             <p className="text-xs text-white/75 mt-0.5">
-              Acesso <strong className="text-white">{adminSessionUser || "ADM"}</strong> · Conta{" "}
-              <strong className="text-[#FFE600]">{user?.email}</strong> ·{" "}
+              Logado como <strong className="text-[#FFE600]">{adminSessionUser || "ADM"}</strong> ·{" "}
               {allProducts.length} produtos ativos · {clickEvents.length} cliques registrados
             </p>
           </div>

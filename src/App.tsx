@@ -52,11 +52,15 @@ import {
 import {
   auth,
   deleteAdminProduct,
+  fetchAdminServerWorkspace,
+  fetchPublicServerCatalog,
   isAuthorizedAdmin,
   saveAdminProduct,
+  setActiveAdminSessionToken,
   subscribeAllProductsForAdmin,
   subscribeClickEventsForAdmin,
   subscribePublicProducts,
+  subscribeServerCatalogChanges,
   trackProductClick,
   type ClickSource,
   type FirestoreAdminProduct,
@@ -235,10 +239,12 @@ export default function App() {
   const [adminSessionToken, setAdminSessionToken] = useState<string | null>(null);
   const [adminSessionUser, setAdminSessionUser] = useState<string | null>(null);
   const handleAdminSessionAuthenticated = useCallback((token: string, username: string) => {
+    setActiveAdminSessionToken(token);
     setAdminSessionToken(token);
     setAdminSessionUser(username);
   }, []);
   const handleAdminSessionCleared = useCallback(() => {
+    setActiveAdminSessionToken(null);
     setAdminSessionToken(null);
     setAdminSessionUser(null);
   }, []);
@@ -249,6 +255,14 @@ export default function App() {
     FirestoreAdminProduct[]
   >([]);
   const [clickEvents, setClickEvents] = useState<StoredClickEvent[]>([]);
+  const [serverPublicProducts, setServerPublicProducts] = useState<
+    FirestoreAdminProduct[]
+  >([]);
+  const [serverDeletedIds, setServerDeletedIds] = useState<string[]>([]);
+  const [serverAdminProducts, setServerAdminProducts] = useState<
+    FirestoreAdminProduct[]
+  >([]);
+  const [serverClickEvents, setServerClickEvents] = useState<StoredClickEvent[]>([]);
   const [shopeeCampaigns, setShopeeCampaigns] = useState<ShopeeOfficialCampaign[]>([]);
   const [shopeeShopOffers, setShopeeShopOffers] = useState<ShopeeOfficialShopOffer[]>([]);
 
@@ -386,6 +400,57 @@ export default function App() {
     };
   }, [authReady, authUser]);
 
+  // Keep in-memory ADM session token synced for firebase.ts mutations
+  useEffect(() => {
+    setActiveAdminSessionToken(adminSessionToken);
+  }, [adminSessionToken]);
+
+  // Load server-persisted public catalog overrides/additions on mount and on ADM updates
+  useEffect(() => {
+    let active = true;
+    const refreshPublicServerCatalog = () => {
+      fetchPublicServerCatalog()
+        .then(({ products, deletedIds }) => {
+          if (!active) return;
+          setServerPublicProducts(products);
+          setServerDeletedIds(deletedIds);
+        })
+        .catch(() => {});
+    };
+    refreshPublicServerCatalog();
+    const unsub = subscribeServerCatalogChanges(refreshPublicServerCatalog);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
+
+  // Load server-persisted admin catalog + click analytics whenever Login+Senha ADM session is active
+  useEffect(() => {
+    if (!adminSessionToken) {
+      setServerAdminProducts([]);
+      setServerClickEvents([]);
+      return;
+    }
+    let active = true;
+    const refreshAdminServerWorkspace = () => {
+      fetchAdminServerWorkspace(adminSessionToken)
+        .then(({ products, deletedIds, clickEvents: events }) => {
+          if (!active) return;
+          setServerAdminProducts(products);
+          setServerDeletedIds(deletedIds);
+          setServerClickEvents(events);
+        })
+        .catch(() => {});
+    };
+    refreshAdminServerWorkspace();
+    const unsub = subscribeServerCatalogChanges(refreshAdminServerWorkspace);
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [adminSessionToken]);
+
   const purgedLegacyIdsRef = useRef<Set<string>>(new Set());
 
   // Automatically purge old test Firestore docs once the verified admin is signed in
@@ -410,36 +475,71 @@ export default function App() {
     [firestoreAdminProducts]
   );
 
+  // Unified admin product list (server ADM store takes priority over Firestore if same ID)
+  const mergedAdminProducts = useMemo<FirestoreAdminProduct[]>(() => {
+    const deletedSet = new Set(serverDeletedIds);
+    const byId = new Map<string, FirestoreAdminProduct>();
+    cleanFirestoreAdminProducts.forEach((item) => {
+      if (!deletedSet.has(item.id)) byId.set(item.id, item);
+    });
+    firestorePublicProducts
+      .filter((docItem) => !isLegacyTestFirestoreDoc(docItem))
+      .forEach((item) => {
+        if (!deletedSet.has(item.id) && !byId.has(item.id)) {
+          byId.set(item.id, item);
+        }
+      });
+    serverAdminProducts.forEach((item) => {
+      byId.set(item.id, item);
+    });
+    return Array.from(byId.values()).sort((a, b) => a.productNumber - b.productNumber);
+  }, [cleanFirestoreAdminProducts, firestorePublicProducts, serverAdminProducts, serverDeletedIds]);
+
+  const mergedClickEvents = useMemo<StoredClickEvent[]>(() => {
+    const byId = new Map<string, StoredClickEvent>();
+    clickEvents.forEach((ev) => byId.set(ev.id, ev));
+    serverClickEvents.forEach((ev) => byId.set(ev.id, ev));
+    return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [clickEvents, serverClickEvents]);
+
   const [livePriceOverrides, setLivePriceOverrides] = useState<
     Record<string, { price: number; originalPrice: number; discountPercent: number }>
   >({});
 
-  // Merge Firestore products over built-in official catalog (supporting renumbering, recategorizing & hiding)
+  // Merge server + Firestore products over built-in official catalog (supporting renumbering, recategorizing & hiding)
   const allProducts = useMemo<AchadinhoProduct[]>(() => {
+    const deletedSet = new Set(serverDeletedIds);
     const sourceFs = (
       isAuthorizedAdmin(authUser) && cleanFirestoreAdminProducts.length > 0
         ? cleanFirestoreAdminProducts
         : firestorePublicProducts
     ).filter((docItem) => !isLegacyTestFirestoreDoc(docItem));
 
-    const fsMap = new Map<string, FirestoreAdminProduct>();
-    sourceFs.forEach((docItem) => fsMap.set(docItem.id, docItem));
+    const sourceServer = adminSessionToken ? serverAdminProducts : serverPublicProducts;
+
+    const overrideMap = new Map<string, FirestoreAdminProduct>();
+    sourceFs.forEach((docItem) => {
+      if (!deletedSet.has(docItem.id)) overrideMap.set(docItem.id, docItem);
+    });
+    sourceServer.forEach((docItem) => {
+      overrideMap.set(docItem.id, docItem);
+    });
 
     const mergedDefaults: AchadinhoProduct[] = [];
     for (const base of ACHADINHOS_PRODUCTS) {
-      const override = fsMap.get(base.id);
+      const override = overrideMap.get(base.id);
       if (override) {
         if (override.active) {
           mergedDefaults.push(override);
         }
-        fsMap.delete(base.id);
-      } else {
+        overrideMap.delete(base.id);
+      } else if (!deletedSet.has(base.id)) {
         mergedDefaults.push(base);
       }
     }
 
-    const activeCustomFs = Array.from(fsMap.values()).filter((p) => p.active);
-    return [...activeCustomFs, ...importedAds, ...mergedDefaults]
+    const activeCustom = Array.from(overrideMap.values()).filter((p) => p.active);
+    return [...activeCustom, ...importedAds, ...mergedDefaults]
       .map((item) => {
         const live = livePriceOverrides[item.id];
         if (!live) return item;
@@ -451,7 +551,17 @@ export default function App() {
         };
       })
       .sort((a, b) => a.productNumber - b.productNumber);
-  }, [authUser, cleanFirestoreAdminProducts, firestorePublicProducts, importedAds, livePriceOverrides]);
+  }, [
+    adminSessionToken,
+    authUser,
+    cleanFirestoreAdminProducts,
+    firestorePublicProducts,
+    importedAds,
+    livePriceOverrides,
+    serverAdminProducts,
+    serverDeletedIds,
+    serverPublicProducts,
+  ]);
 
   const handleLivePriceSynced = (
     prod: AchadinhoProduct,
@@ -478,13 +588,13 @@ export default function App() {
       },
     }));
 
-    // If verified admin is signed in and the live listing price changed, auto-persist to Firestore
+    // If ADM session is active and the live listing price changed, auto-persist
     if (
-      isAuthorizedAdmin(authUser) &&
+      (Boolean(adminSessionToken) || isAuthorizedAdmin(authUser)) &&
       (Math.abs(nextPrice - prod.price) >= 0.01 ||
         Math.abs(nextOriginal - prod.originalPrice) >= 0.01)
     ) {
-      const existingFs = firestoreAdminProducts.find((p) => p.id === prod.id);
+      const existingFs = mergedAdminProducts.find((p) => p.id === prod.id);
       saveAdminProduct({
         id: prod.id,
         productNumber: prod.productNumber,
@@ -514,15 +624,28 @@ export default function App() {
   };
 
   const activePromotedAds = useMemo<ImportedAdProduct[]>(() => {
-    const fsAds: ImportedAdProduct[] = firestorePublicProducts
+    const deletedSet = new Set(serverDeletedIds);
+    const adMap = new Map<string, ImportedAdProduct>();
+    firestorePublicProducts
+      .filter((p) => p.active && p.rotateAsAd && !deletedSet.has(p.id))
+      .forEach((p) => {
+        adMap.set(p.id, {
+          ...p,
+          rotateAsAd: p.rotateAsAd,
+          adHeadline: p.adHeadline,
+        });
+      });
+    serverPublicProducts
       .filter((p) => p.active && p.rotateAsAd)
-      .map((p) => ({
-        ...p,
-        rotateAsAd: p.rotateAsAd,
-        adHeadline: p.adHeadline,
-      }));
-    return [...fsAds, ...importedAds.filter((a) => a.rotateAsAd)];
-  }, [firestorePublicProducts, importedAds]);
+      .forEach((p) => {
+        adMap.set(p.id, {
+          ...p,
+          rotateAsAd: p.rotateAsAd,
+          adHeadline: p.adHeadline,
+        });
+      });
+    return [...Array.from(adMap.values()), ...importedAds.filter((a) => a.rotateAsAd)];
+  }, [firestorePublicProducts, importedAds, serverDeletedIds, serverPublicProducts]);
 
   // Live instant number match when typing a number into the header search bar
   const instantNumberMatch = useMemo(() => {
@@ -1216,14 +1339,13 @@ export default function App() {
               >
                 <AdminDashboardView
                   user={authUser}
-                  authReady={authReady}
                   adminSessionToken={adminSessionToken}
                   adminSessionUser={adminSessionUser}
                   onAdminSessionAuthenticated={handleAdminSessionAuthenticated}
                   onAdminSessionCleared={handleAdminSessionCleared}
                   allProducts={allProducts}
-                  firestoreProducts={cleanFirestoreAdminProducts}
-                  clickEvents={clickEvents}
+                  firestoreProducts={mergedAdminProducts}
+                  clickEvents={mergedClickEvents}
                   onBackHome={goHome}
                   onInspectProduct={(prod) => openProduct(prod, "home_card")}
                   onShowToast={showToast}

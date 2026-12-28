@@ -1315,9 +1315,12 @@ async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (req.path === "/data" || req.path.startsWith("/data/")) {
+      return res.status(404).end();
+    }
     next();
   });
   app.use(express.json({ limit: "64kb" }));
@@ -1426,6 +1429,413 @@ async function startServer() {
     const token = extractBearerToken(req);
     if (token) ADMIN_SESSIONS.delete(token);
     return res.json({ ok: true });
+  });
+
+  // ==================== SERVER-SIDE ADMIN CATALOG & CLICKS STORE ====================
+  const STORE_DIR = path.resolve(APP_ROOT, "data");
+  const CATALOG_STORE_FILE = path.resolve(STORE_DIR, "admin-catalog.json");
+  const CLICKS_STORE_FILE = path.resolve(STORE_DIR, "click-events.json");
+  const VALID_STORE_CATEGORIES = new Set([
+    "roupas",
+    "beleza",
+    "casa",
+    "tech",
+    "cozinha",
+    "moda",
+    "organizacao",
+  ]);
+  const CATEGORY_LABELS_MAP = {
+    roupas: "Roupas",
+    beleza: "Beleza & Cuidados",
+    casa: "Casa & Ferramentas",
+    tech: "Tech & Acessórios",
+    cozinha: "Cozinha & Eletro",
+    moda: "Moda & Calçados",
+    organizacao: "Organização",
+  };
+  const VALID_PLATFORMS = new Set(["Shopee", "Mercado Livre"]);
+  const VALID_STORE_BADGES = new Set(["Loja Oficial", "Indicado", "Verificado"]);
+  const VALID_EVENT_TYPES = new Set(["view", "buy_click", "bag_add"]);
+  const VALID_CLICK_SOURCES = new Set([
+    "home_card",
+    "product_page",
+    "product_photo",
+    "bag_drawer",
+    "category_grid",
+    "hero_banner",
+    "search_number",
+  ]);
+  const CLICK_RATE_MAP = new Map();
+
+  function ensureStoreFileConfined(filePath) {
+    const resolved = path.resolve(filePath);
+    if (!resolved.startsWith(STORE_DIR + path.sep)) {
+      throw new Error("Invalid store path");
+    }
+    if (!fs.existsSync(STORE_DIR)) {
+      fs.mkdirSync(STORE_DIR, { recursive: true });
+    }
+    return resolved;
+  }
+
+  function readJsonStore(filePath, fallback) {
+    try {
+      const safe = ensureStoreFileConfined(filePath);
+      if (!fs.existsSync(safe)) return fallback;
+      const raw = fs.readFileSync(safe, "utf-8");
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : fallback;
+    } catch {
+      return fallback;
+    }
+  }
+
+  function writeJsonStoreAtomic(filePath, data) {
+    const safe = ensureStoreFileConfined(filePath);
+    const tmp = `${safe}.${process.pid}.${Date.now()}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf-8");
+    fs.renameSync(tmp, safe);
+  }
+
+  function isSafeHttpsUrlStr(raw) {
+    if (typeof raw !== "string") return false;
+    try {
+      const u = new URL(raw.trim());
+      return u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  function isSafeStoreImage(raw) {
+    if (typeof raw !== "string") return false;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 200000) return false;
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return true;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+      return true;
+    }
+    return isSafeHttpsUrlStr(trimmed);
+  }
+
+  function sanitizeStoreDocId(raw, fallbackPrefix = "prod") {
+    const cleaned = String(raw || "")
+      .replace(/[^a-zA-Z0-9_-]/g, "")
+      .slice(0, 128);
+    if (cleaned.length >= 1) return cleaned;
+    return `${fallbackPrefix}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+  }
+
+  function toSafeSlugStr(title, num) {
+    const slug = String(title || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 140);
+    return slug.length >= 2 ? slug : `produto-${num}`;
+  }
+
+  function readCatalogState() {
+    const state = readJsonStore(CATALOG_STORE_FILE, { products: [], deletedIds: [] });
+    return {
+      products: Array.isArray(state.products) ? state.products : [],
+      deletedIds: Array.isArray(state.deletedIds) ? state.deletedIds : [],
+    };
+  }
+
+  function readClicksState() {
+    const state = readJsonStore(CLICKS_STORE_FILE, { events: [] });
+    return Array.isArray(state.events) ? state.events : [];
+  }
+
+  // Public storefront endpoint: returns active custom/updated products & removed IDs
+  app.get("/api/catalog/custom", (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const state = readCatalogState();
+    const activeProducts = state.products.filter((p) => p && p.active !== false);
+    return res.json({
+      ok: true,
+      products: activeProducts,
+      deletedIds: state.deletedIds,
+    });
+  });
+
+  // Admin-only: read full catalog (including paused) + click analytics
+  app.get("/api/admin/catalog", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const session = readValidAdminSession(req);
+    if (!session) {
+      return res.status(401).json({ error: "Sessão administrativa necessária." });
+    }
+    const state = readCatalogState();
+    const events = readClicksState();
+    return res.json({
+      ok: true,
+      products: state.products,
+      deletedIds: state.deletedIds,
+      clickEvents: events,
+    });
+  });
+
+  // Admin-only: create or update product in persistent server store
+  app.post(
+    "/api/admin/catalog/save",
+    express.json({ limit: "512kb" }),
+    (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      const session = readValidAdminSession(req);
+      if (!session) {
+        return res.status(401).json({ error: "Sessão administrativa necessária." });
+      }
+
+      const input = req.body && typeof req.body === "object" ? req.body : {};
+      const docId = sanitizeStoreDocId(input.id, "prod");
+      const productNumber = Math.max(
+        1,
+        Math.min(999999, Math.floor(Number(input.productNumber) || 1))
+      );
+      const title = String(input.title || "").trim().slice(0, 240);
+      if (title.length < 2) {
+        return res.status(400).json({ error: "Informe um título válido para o produto." });
+      }
+      const shortTitle =
+        String(input.shortTitle || "").trim().slice(0, 100) ||
+        (title.length > 42 ? `${title.slice(0, 41).trim()}…` : title);
+
+      const category = VALID_STORE_CATEGORIES.has(input.category)
+        ? input.category
+        : "casa";
+      const categoryLabel =
+        String(input.categoryLabel || CATEGORY_LABELS_MAP[category] || "Ofertas")
+          .trim()
+          .slice(0, 60);
+      const subcategoryLabel =
+        String(input.subcategoryLabel || "Destaque").trim().slice(0, 80) || "Destaque";
+      const platform = VALID_PLATFORMS.has(input.platform)
+        ? input.platform
+        : "Shopee";
+      const affiliateUrl = isSafeHttpsUrlStr(input.affiliateUrl)
+        ? String(input.affiliateUrl).trim().slice(0, 2048)
+        : platform === "Mercado Livre"
+        ? "https://www.mercadolivre.com.br"
+        : "https://shopee.com.br";
+
+      const safeImage = isSafeStoreImage(input.image)
+        ? String(input.image).trim()
+        : "/favicon.svg";
+      const rawGallery = Array.isArray(input.gallery) ? input.gallery : [];
+      const safeGallery = rawGallery
+        .filter((g) => isSafeStoreImage(g))
+        .map((g) => String(g).trim())
+        .slice(0, 6);
+      if (safeGallery.length === 0) {
+        safeGallery.push(safeImage);
+      } else if (!safeGallery.includes(safeImage)) {
+        safeGallery.unshift(safeImage);
+        if (safeGallery.length > 6) safeGallery.pop();
+      }
+
+      const safeVideo = isSafeHttpsUrlStr(input.videoUrl)
+        ? String(input.videoUrl).trim().slice(0, 2048)
+        : "";
+
+      const rawPrice = Number(input.price);
+      const price =
+        Number.isFinite(rawPrice) && rawPrice > 0
+          ? Math.min(500000, Number(rawPrice.toFixed(2)))
+          : 0;
+      const rawOriginal = Number(input.originalPrice);
+      const originalPrice =
+        price > 0 && Number.isFinite(rawOriginal) && rawOriginal > price
+          ? Math.min(500000, Number(rawOriginal.toFixed(2)))
+          : price;
+      const discountPercent =
+        price > 0 && originalPrice > price
+          ? Math.max(
+              0,
+              Math.min(99, Math.round(((originalPrice - price) / originalPrice) * 100))
+            )
+          : 0;
+
+      const storeName =
+        String(
+          input.storeName ||
+            (platform === "Mercado Livre" ? "Loja Oficial ML" : "Vendedor Indicado Shopee")
+        )
+          .trim()
+          .slice(0, 120) || "Loja Oficial";
+      const storeBadge = VALID_STORE_BADGES.has(input.storeBadge)
+        ? input.storeBadge
+        : platform === "Mercado Livre"
+        ? "Loja Oficial"
+        : "Indicado";
+
+      const now = Date.now();
+      const state = readCatalogState();
+      const existingIdx = state.products.findIndex((p) => p && p.id === docId);
+      const existingCreatedAt =
+        existingIdx >= 0 && Number.isFinite(state.products[existingIdx]?.createdAtMs)
+          ? state.products[existingIdx].createdAtMs
+          : now;
+
+      const record = {
+        id: docId,
+        productNumber,
+        slug: toSafeSlugStr(title, productNumber),
+        title,
+        shortTitle,
+        category,
+        categoryLabel,
+        subcategoryLabel,
+        platform,
+        affiliateUrl,
+        image: safeImage,
+        gallery: safeGallery,
+        videoUrl: safeVideo || undefined,
+        hasMarketplaceVideo: Boolean(input.hasMarketplaceVideo || safeVideo),
+        price,
+        originalPrice,
+        discountPercent,
+        storeName,
+        storeBadge,
+        freeShipping: Boolean(input.freeShipping),
+        isFullDelivery: Boolean(input.isFullDelivery),
+        shippingVerified: Boolean(input.shippingVerified),
+        rotateAsAd: Boolean(input.rotateAsAd),
+        isFlashDeal: Boolean(input.isFlashDeal),
+        adHeadline: String(input.adHeadline || "Oferta Destaque Hoje").trim().slice(0, 120),
+        curatorNote: String(
+          input.curatorNote ||
+            "Link verificado na Área ADM do Clube de Achadinhos com compra direta na loja oficial."
+        )
+          .trim()
+          .slice(0, 600),
+        active: input.active !== false,
+        createdBy: session.username,
+        createdAtMs: existingCreatedAt,
+        updatedAtMs: now,
+      };
+
+      if (existingIdx >= 0) {
+        state.products[existingIdx] = record;
+      } else {
+        state.products.unshift(record);
+        if (state.products.length > 1000) {
+          state.products = state.products.slice(0, 1000);
+        }
+      }
+      state.deletedIds = state.deletedIds.filter((d) => d !== docId);
+
+      try {
+        writeJsonStoreAtomic(CATALOG_STORE_FILE, state);
+      } catch (err) {
+        console.error("[admin/catalog/save] write error:", err);
+        return res.status(500).json({ error: "Não foi possível gravar o produto no servidor." });
+      }
+
+      return res.json({ ok: true, id: docId, product: record });
+    }
+  );
+
+  // Admin-only: delete product from catalog
+  app.delete("/api/admin/catalog/:id", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const session = readValidAdminSession(req);
+    if (!session) {
+      return res.status(401).json({ error: "Sessão administrativa necessária." });
+    }
+    const rawId = String(req.params?.id || "");
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rawId)) {
+      return res.status(400).json({ error: "ID de produto inválido." });
+    }
+    const state = readCatalogState();
+    state.products = state.products.filter((p) => p && p.id !== rawId);
+    if (!state.deletedIds.includes(rawId)) {
+      state.deletedIds.push(rawId);
+      if (state.deletedIds.length > 500) {
+        state.deletedIds = state.deletedIds.slice(-500);
+      }
+    }
+    try {
+      writeJsonStoreAtomic(CATALOG_STORE_FILE, state);
+    } catch (err) {
+      console.error("[admin/catalog/delete] write error:", err);
+      return res.status(500).json({ error: "Não foi possível excluir o produto." });
+    }
+    return res.json({ ok: true, id: rawId });
+  });
+
+  // Public rate-limited append-only click tracking for Admin Analytics
+  app.post("/api/clicks", (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const bucket = CLICK_RATE_MAP.get(ip);
+    if (bucket && now < bucket.resetAt) {
+      if (bucket.count >= 60) {
+        return res.status(429).json({ ok: false });
+      }
+      bucket.count += 1;
+    } else {
+      if (CLICK_RATE_MAP.size > 2000) CLICK_RATE_MAP.clear();
+      CLICK_RATE_MAP.set(ip, { count: 1, resetAt: now + 60 * 1000 });
+    }
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const productId = sanitizeStoreDocId(body.productId, "prod");
+    const productNumber = Math.max(
+      1,
+      Math.min(999999, Math.floor(Number(body.productNumber) || 1))
+    );
+    const productTitle = String(body.productTitle || "Produto").trim().slice(0, 240);
+    const platform = VALID_PLATFORMS.has(body.platform) ? body.platform : "Shopee";
+    const category = VALID_STORE_CATEGORIES.has(body.category) ? body.category : "casa";
+    const eventType = VALID_EVENT_TYPES.has(body.eventType) ? body.eventType : "view";
+    const source = VALID_CLICK_SOURCES.has(body.source) ? body.source : "home_card";
+
+    const evt = {
+      id: `evt_${now}_${crypto.randomBytes(3).toString("hex")}`,
+      productId,
+      productNumber,
+      productTitle,
+      platform,
+      category,
+      eventType,
+      source,
+      createdAtMs: now,
+    };
+
+    try {
+      const events = readClicksState();
+      events.unshift(evt);
+      writeJsonStoreAtomic(CLICKS_STORE_FILE, {
+        events: events.slice(0, 1500),
+      });
+      return res.json({ ok: true, id: evt.id });
+    } catch {
+      return res.status(500).json({ ok: false });
+    }
+  });
+
+  // Admin-only: delete a click event
+  app.delete("/api/admin/clicks/:id", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const session = readValidAdminSession(req);
+    if (!session) {
+      return res.status(401).json({ error: "Sessão administrativa necessária." });
+    }
+    const rawId = String(req.params?.id || "");
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rawId)) {
+      return res.status(400).json({ error: "ID de evento inválido." });
+    }
+    try {
+      const events = readClicksState().filter((e) => e && e.id !== rawId);
+      writeJsonStoreAtomic(CLICKS_STORE_FILE, { events });
+      return res.json({ ok: true });
+    } catch {
+      return res.status(500).json({ error: "Falha ao remover evento." });
+    }
   });
 
   // Admin-only: live Shopee commission rates & values for catalog products

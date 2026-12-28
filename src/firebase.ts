@@ -57,6 +57,32 @@ export async function signOutAdmin(): Promise<void> {
   await signOut(auth);
 }
 
+// ==================== SERVER-VERIFIED ADM SESSION BRIDGE (IN-MEMORY ONLY) ====================
+
+let activeAdminSessionToken: string | null = null;
+const serverCatalogListeners = new Set<() => void>();
+
+export function setActiveAdminSessionToken(token: string | null): void {
+  activeAdminSessionToken = token && token.trim() ? token.trim() : null;
+}
+
+export function subscribeServerCatalogChanges(listener: () => void): () => void {
+  serverCatalogListeners.add(listener);
+  return () => {
+    serverCatalogListeners.delete(listener);
+  };
+}
+
+export function notifyServerCatalogChanged(): void {
+  serverCatalogListeners.forEach((listener) => {
+    try {
+      listener();
+    } catch {
+      // Ignore individual listener failures
+    }
+  });
+}
+
 // ==================== CONNECTION CHECK ====================
 
 async function testConnection() {
@@ -214,6 +240,9 @@ function clampString(val: string, minLen: number, maxLen: number, fallback: stri
 }
 
 function timestampToMs(ts: unknown): number {
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+    return ts;
+  }
   if (ts && typeof ts === "object" && "toMillis" in ts) {
     return (ts as Timestamp).toMillis();
   }
@@ -332,9 +361,83 @@ function mapDocToProduct(id: string, data: Record<string, unknown>): FirestoreAd
     active: data.active !== false,
     isFirestoreDoc: true,
     createdBy: String(data.createdBy || ""),
-    createdAtMs: timestampToMs(data.createdAt),
-    updatedAtMs: timestampToMs(data.updatedAt),
+    createdAtMs: timestampToMs(data.createdAtMs ?? data.createdAt),
+    updatedAtMs: timestampToMs(data.updatedAtMs ?? data.updatedAt),
   };
+}
+
+function mapRawClickEvent(data: Record<string, unknown>): StoredClickEvent {
+  return {
+    id: String(data.id || `evt_${Date.now()}`),
+    productId: String(data.productId || ""),
+    productNumber: Math.max(1, Math.floor(Number(data.productNumber) || 1)),
+    productTitle: String(data.productTitle || "Produto"),
+    platform: sanitizePlatform(String(data.platform || "Shopee")),
+    category: sanitizeCategory(String(data.category || "casa")),
+    eventType: (["view", "buy_click", "bag_add"].includes(String(data.eventType))
+      ? data.eventType
+      : "view") as ClickEventType,
+    source: String(data.source || "home_card") as ClickSource,
+    createdAtMs: timestampToMs(data.createdAtMs ?? data.createdAt),
+  };
+}
+
+export async function fetchPublicServerCatalog(): Promise<{
+  products: FirestoreAdminProduct[];
+  deletedIds: string[];
+}> {
+  const res = await fetch("/api/catalog/custom", { cache: "no-store" });
+  if (!res.ok) {
+    return { products: [], deletedIds: [] };
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    products?: Array<Record<string, unknown>>;
+    deletedIds?: string[];
+  };
+  const products = Array.isArray(data.products)
+    ? data.products
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => mapDocToProduct(String(item.id || ""), item))
+        .filter((item) => item.id.length > 0)
+    : [];
+  const deletedIds = Array.isArray(data.deletedIds)
+    ? data.deletedIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  return { products, deletedIds };
+}
+
+export async function fetchAdminServerWorkspace(token: string): Promise<{
+  products: FirestoreAdminProduct[];
+  deletedIds: string[];
+  clickEvents: StoredClickEvent[];
+}> {
+  const res = await fetch("/api/admin/catalog", {
+    headers: { Authorization: `Bearer ${token}` },
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error("Sessão administrativa expirada ou inválida.");
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    products?: Array<Record<string, unknown>>;
+    deletedIds?: string[];
+    clickEvents?: Array<Record<string, unknown>>;
+  };
+  const products = Array.isArray(data.products)
+    ? data.products
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => mapDocToProduct(String(item.id || ""), item))
+        .filter((item) => item.id.length > 0)
+    : [];
+  const deletedIds = Array.isArray(data.deletedIds)
+    ? data.deletedIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    : [];
+  const clickEvents = Array.isArray(data.clickEvents)
+    ? data.clickEvents
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
+        .map((item) => mapRawClickEvent(item))
+    : [];
+  return { products, deletedIds, clickEvents };
 }
 
 // ==================== SUBSCRIPTIONS ====================
@@ -459,8 +562,11 @@ export interface SaveProductInput {
 
 export async function saveAdminProduct(input: SaveProductInput): Promise<string> {
   const currentUser = auth.currentUser;
-  if (!currentUser || !isAuthorizedAdmin(currentUser)) {
-    throw new Error("Acesso restrito ao administrador autenticado.");
+  const hasServerSession = Boolean(activeAdminSessionToken);
+  const hasFirebaseAdmin = isAuthorizedAdmin(currentUser);
+
+  if (!hasServerSession && !hasFirebaseAdmin) {
+    throw new Error("Sessão administrativa necessária. Faça login na Área ADM.");
   }
 
   const docId = sanitizeDocId(input.id || `prod-${Date.now()}`);
@@ -530,7 +636,7 @@ export async function saveAdminProduct(input: SaveProductInput): Promise<string>
       ? input.videoUrl.trim().slice(0, 2048)
       : "";
 
-  const basePayload = {
+  const sanitizedFields = {
     productNumber,
     slug: toSafeSlug(title, productNumber),
     title,
@@ -562,46 +668,129 @@ export async function saveAdminProduct(input: SaveProductInput): Promise<string>
       .trim()
       .slice(0, 600),
     active: input.active !== false,
-    updatedAt: serverTimestamp(),
   };
 
-  const docPath = `products/${docId}`;
-  const docRef = doc(db, "products", docId);
-
-  try {
-    const existingSnap = await getDoc(docRef);
-    if (existingSnap.exists()) {
-      await updateDoc(docRef, basePayload);
-    } else {
-      await setDoc(docRef, {
-        ...basePayload,
-        createdBy: currentUser.uid,
-        createdAt: serverTimestamp(),
-      });
+  let savedToServer = false;
+  if (hasServerSession && activeAdminSessionToken) {
+    const res = await fetch("/api/admin/catalog/save", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${activeAdminSessionToken}`,
+      },
+      body: JSON.stringify({
+        id: docId,
+        ...sanitizedFields,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string; id?: string };
+    if (!res.ok) {
+      throw new Error(data.error || "Não foi possível salvar o produto no servidor.");
     }
-    return docId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, docPath);
+    savedToServer = true;
+    notifyServerCatalogChanged();
   }
+
+  // Optional Firestore mirror when a Firebase admin session is also active
+  if (hasFirebaseAdmin && currentUser) {
+    const docPath = `products/${docId}`;
+    const docRef = doc(db, "products", docId);
+    const firestorePayload = {
+      ...sanitizedFields,
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      const existingSnap = await getDoc(docRef);
+      if (existingSnap.exists()) {
+        await updateDoc(docRef, firestorePayload);
+      } else {
+        await setDoc(docRef, {
+          ...firestorePayload,
+          createdBy: currentUser.uid,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      if (!savedToServer) {
+        handleFirestoreError(error, OperationType.WRITE, docPath);
+      }
+    }
+  }
+
+  return docId;
 }
 
 export async function deleteAdminProduct(productId: string): Promise<void> {
   const docId = sanitizeDocId(productId);
-  const docPath = `products/${docId}`;
-  try {
-    await deleteDoc(doc(db, "products", docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+  const hasServerSession = Boolean(activeAdminSessionToken);
+  const hasFirebaseAdmin = isAuthorizedAdmin(auth.currentUser);
+
+  if (!hasServerSession && !hasFirebaseAdmin) {
+    throw new Error("Sessão administrativa necessária. Faça login na Área ADM.");
+  }
+
+  let deletedOnServer = false;
+  if (hasServerSession && activeAdminSessionToken) {
+    const res = await fetch(`/api/admin/catalog/${encodeURIComponent(docId)}`, {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${activeAdminSessionToken}`,
+      },
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || "Não foi possível excluir o produto.");
+    }
+    deletedOnServer = true;
+    notifyServerCatalogChanged();
+  }
+
+  if (hasFirebaseAdmin) {
+    const docPath = `products/${docId}`;
+    try {
+      await deleteDoc(doc(db, "products", docId));
+    } catch (error) {
+      if (!deletedOnServer) {
+        handleFirestoreError(error, OperationType.DELETE, docPath);
+      }
+    }
   }
 }
 
 export async function deleteClickEvent(eventId: string): Promise<void> {
   const docId = sanitizeDocId(eventId);
-  const docPath = `click_events/${docId}`;
-  try {
-    await deleteDoc(doc(db, "click_events", docId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, docPath);
+  const hasServerSession = Boolean(activeAdminSessionToken);
+  const hasFirebaseAdmin = isAuthorizedAdmin(auth.currentUser);
+
+  if (!hasServerSession && !hasFirebaseAdmin) {
+    throw new Error("Sessão administrativa necessária.");
+  }
+
+  let deletedOnServer = false;
+  if (hasServerSession && activeAdminSessionToken) {
+    const res = await fetch(`/api/admin/clicks/${encodeURIComponent(docId)}`, {
+      method: "DELETE",
+      headers: {
+        Authorization: `Bearer ${activeAdminSessionToken}`,
+      },
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(data.error || "Não foi possível remover o clique.");
+    }
+    deletedOnServer = true;
+    notifyServerCatalogChanged();
+  }
+
+  if (hasFirebaseAdmin) {
+    const docPath = `click_events/${docId}`;
+    try {
+      await deleteDoc(doc(db, "click_events", docId));
+    } catch (error) {
+      if (!deletedOnServer) {
+        handleFirestoreError(error, OperationType.DELETE, docPath);
+      }
+    }
   }
 }
 
@@ -614,7 +803,7 @@ export async function trackProductClick(params: {
   const eventId = `evt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const docPath = `click_events/${eventId}`;
 
-  const payload = {
+  const baseEvent = {
     productId: sanitizeDocId(product.id),
     productNumber: Math.max(
       1,
@@ -625,6 +814,17 @@ export async function trackProductClick(params: {
     category: sanitizeCategory(product.category),
     eventType,
     source,
+  };
+
+  // Persist click on server store so ADM analytics work without Google Auth
+  fetch("/api/clicks", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: eventId, ...baseEvent }),
+  }).catch(() => {});
+
+  const payload = {
+    ...baseEvent,
     createdAt: serverTimestamp(),
   };
 
