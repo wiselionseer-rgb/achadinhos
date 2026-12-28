@@ -153,8 +153,7 @@ export const CLUB_BRAND = {
   heroBannerImage: "/assets/aistudio/image_a2b0f15e.png",
   instagramHandle: "@clubedeachadinhos",
   instagramUrl: "https://www.instagram.com/",
-  whatsappGroupUrl:
-    "https://wa.me/5511999999999?text=Quero%20entrar%20no%20grupo%20VIP%20do%20Clube%20de%20Achadinhos!",
+  whatsappGroupUrl: "https://whatsapp.com/channel/0029Vb9sqacKwqSb5uPFrf3i",
   curators: "Curadoria diária · Shopee & Mercado Livre",
   pillars: [
     {
