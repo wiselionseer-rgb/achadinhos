@@ -1,9 +1,14 @@
-import "dotenv/config";
+import dotenv from "dotenv";
 import express from "express";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 import crypto from "crypto";
+import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
+
+const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(APP_ROOT, ".env") });
+dotenv.config();
 
 const LIVE_PRICE_CACHE = new Map();
 const LIVE_PRICE_TTL_MS = 10 * 60 * 1000;
@@ -877,6 +882,13 @@ async function safeFetchFollowingAllowlist(startUrl, maxHops = 5) {
 
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
   app.use(express.json({ limit: "64kb" }));
 
   app.get("/api/health", (_req, res) => {
@@ -1558,22 +1570,56 @@ async function startServer() {
     });
   });
 
-  if (process.env.NODE_ENV !== "production") {
+  // Guard unknown API routes from falling through to index.html
+  app.all("/api/*", (_req, res) => {
+    return res.status(404).json({ error: "Rota de API não encontrada." });
+  });
+
+  const distPath = path.join(APP_ROOT, "dist");
+  const distIndexPath = path.join(distPath, "index.html");
+  const hasDistBuild = fs.existsSync(distIndexPath);
+  const serveStaticDist =
+    process.env.NODE_ENV === "production" ||
+    (hasDistBuild && process.env.DEV_MODE !== "true");
+
+  if (!serveStaticDist) {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
-    app.use(express.static(distPath));
+    if (!hasDistBuild) {
+      console.error(
+        'Pasta "dist/" não encontrada. Execute "npm run build" antes de iniciar em produção.'
+      );
+    }
+    app.use(
+      "/assets",
+      express.static(path.join(distPath, "assets"), {
+        maxAge: "1y",
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distPath, {
+        index: false,
+        maxAge: "1h",
+      })
+    );
     app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, "0.0.0.0", () => {
-    console.log(`Clube de Achadinhos server running on http://localhost:${PORT}`);
+    console.log(
+      `Clube de Achadinhos rodando em modo ${
+        serveStaticDist ? "produção (dist/)" : "desenvolvimento (Vite)"
+      } na porta ${PORT}`
+    );
   });
 }
 
