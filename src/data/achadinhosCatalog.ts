@@ -413,7 +413,9 @@ function buildOfficialProduct(seed: OfficialSeed): AchadinhoProduct {
     soldLabel: formatSoldLabel(seed.soldCount),
     soldCount: seed.soldCount,
     favoritesCount: Math.max(120, Math.round(seed.soldCount * 1.35) || 180),
-    flashStockPercent: seed.isFlashDeal ? 82 : undefined,
+    flashStockPercent: seed.isFlashDeal
+      ? 54 + (((seed.num * 19 + (seed.soldCount % 29) + 7) % 36))
+      : undefined,
     isFlashDeal: Boolean(seed.isFlashDeal),
     isTopPick: Boolean(seed.isTopPick),
     rankLabel: `#${String(seed.num).padStart(3, "0")}`,

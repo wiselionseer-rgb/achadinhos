@@ -167,7 +167,7 @@ export function HeroMarketplaceCarousel({
               initial="enter"
               animate="center"
               exit="exit"
-              className="w-full min-h-[370px] sm:min-h-[430px] lg:min-h-[450px] text-white"
+              className="w-full min-h-[340px] sm:min-h-[430px] lg:min-h-[450px] text-white"
               style={{
                 background:
                   currentHeroProduct.platform === "Mercado Livre"
@@ -175,7 +175,7 @@ export function HeroMarketplaceCarousel({
                     : "radial-gradient(circle at 72% 45%, rgba(238,77,45,0.45) 0%, rgba(22,24,36,0.96) 55%, #111520 100%)",
               }}
             >
-              <div className="max-w-[1240px] mx-auto px-5 sm:px-10 pt-8 sm:pt-10 pb-28 sm:pb-32 grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
+              <div className="max-w-[1240px] mx-auto px-4 sm:px-10 pt-5 sm:pt-10 pb-24 sm:pb-32 grid grid-cols-1 md:grid-cols-12 gap-4 sm:gap-6 items-center">
                 <div className="md:col-span-7 space-y-3.5 relative z-10">
                   <div className="flex items-center gap-2 flex-wrap">
                     <span
@@ -278,7 +278,7 @@ export function HeroMarketplaceCarousel({
                     type="button"
                     whileHover={{ scale: 1.03, y: -3 }}
                     onClick={() => onSelectProduct(currentHeroProduct)}
-                    className="relative w-56 sm:w-64 aspect-square rounded-2xl overflow-hidden bg-white p-2.5 shadow-2xl border-2 border-[#FFE600]/80 cursor-pointer"
+                    className="relative w-44 sm:w-64 aspect-square rounded-2xl overflow-hidden bg-white p-2 sm:p-2.5 shadow-2xl border-2 border-[#FFE600]/80 cursor-pointer"
                   >
                     <img
                       src={currentHeroProduct.image}
@@ -416,12 +416,12 @@ export function HeroMarketplaceCarousel({
           className="pointer-events-none absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-[#F5F5F5] via-[#F5F5F5]/65 to-transparent z-10"
         />
 
-        {/* Edge-to-Edge Semicircular White Navigation Arrows (Exact Mercado Livre!) */}
+        {/* Edge-to-Edge Semicircular White Navigation Arrows (Clean on Desktop/Tablet, unobtrusive on Mobile) */}
         <button
           type="button"
           onClick={() => paginate(-1)}
           aria-label="Banner anterior"
-          className="absolute left-0 top-[42%] -translate-y-1/2 z-20 w-10 h-16 sm:w-12 sm:h-18 rounded-r-full bg-white/95 hover:bg-white text-[#3483FA] shadow-lg flex items-center justify-center pr-1 transition-all cursor-pointer"
+          className="hidden sm:flex absolute left-0 top-[42%] -translate-y-1/2 z-20 w-11 h-16 sm:w-12 sm:h-18 rounded-r-full bg-white/95 hover:bg-white text-[#3483FA] shadow-lg items-center justify-center pr-1 transition-all cursor-pointer"
         >
           <CaretLeft weight="bold" className="w-5 h-5" />
         </button>
@@ -429,37 +429,55 @@ export function HeroMarketplaceCarousel({
           type="button"
           onClick={() => paginate(1)}
           aria-label="Próximo banner"
-          className="absolute right-0 top-[42%] -translate-y-1/2 z-20 w-10 h-16 sm:w-12 sm:h-18 rounded-l-full bg-white/95 hover:bg-white text-[#3483FA] shadow-lg flex items-center justify-center pl-1 transition-all cursor-pointer"
+          className="hidden sm:flex absolute right-0 top-[42%] -translate-y-1/2 z-20 w-11 h-16 sm:w-12 sm:h-18 rounded-l-full bg-white/95 hover:bg-white text-[#3483FA] shadow-lg items-center justify-center pl-1 transition-all cursor-pointer"
         >
           <CaretRight weight="bold" className="w-5 h-5" />
         </button>
 
-        {/* Centered Pagination Dots Above Floating Cards */}
-        <div className="absolute bottom-22 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5">
-          {Array.from({ length: totalSlides }).map((_, idx) => (
-            <button
-              key={idx}
-              type="button"
-              onClick={() => goToSlide(idx)}
-              aria-label={`Ir para slide ${idx + 1}`}
-              className={`rounded-full transition-all duration-300 cursor-pointer ${
-                activeSlide === idx
-                  ? "w-6 h-2 bg-white shadow-sm"
-                  : "w-2 h-2 bg-white/50 hover:bg-white/85"
-              }`}
-            />
-          ))}
+        {/* Centered Pagination Dots + Compact Mobile Prev/Next Above Floating Cards */}
+        <div className="absolute bottom-20 sm:bottom-24 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => paginate(-1)}
+            aria-label="Banner anterior"
+            className="sm:hidden w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center backdrop-blur-xs cursor-pointer"
+          >
+            <CaretLeft weight="bold" className="w-3.5 h-3.5" />
+          </button>
+          <div className="flex items-center gap-1.5">
+            {Array.from({ length: totalSlides }).map((_, idx) => (
+              <button
+                key={idx}
+                type="button"
+                onClick={() => goToSlide(idx)}
+                aria-label={`Ir para slide ${idx + 1}`}
+                className={`rounded-full transition-all duration-300 cursor-pointer ${
+                  activeSlide === idx
+                    ? "w-6 h-2 bg-white shadow-sm"
+                    : "w-2 h-2 bg-white/50 hover:bg-white/85"
+                }`}
+              />
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => paginate(1)}
+            aria-label="Próximo banner"
+            className="sm:hidden w-7 h-7 rounded-full bg-white/20 hover:bg-white/30 text-white flex items-center justify-center backdrop-blur-xs cursor-pointer"
+          >
+            <CaretRight weight="bold" className="w-3.5 h-3.5" />
+          </button>
         </div>
       </div>
 
-      {/* OVERLAPPING MERCADO LIVRE FLOATING WHITE QUICK CARDS (-mt-18) */}
-      <div className="max-w-[1240px] mx-auto px-3 sm:px-4 -mt-18 sm:-mt-20 relative z-20">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-3.5">
+      {/* OVERLAPPING MERCADO LIVRE FLOATING WHITE QUICK CARDS (-mt-16 mobile / -mt-20 desktop) */}
+      <div className="max-w-[1240px] mx-auto px-3 sm:px-4 -mt-16 sm:-mt-20 relative z-20">
+        <div className="flex sm:grid sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3.5 overflow-x-auto sm:overflow-visible snap-x snap-mandatory no-scrollbar pb-1 sm:pb-0">
           {/* Card 1: Visto recentemente (Live dynamic product!) */}
           <motion.div
             whileHover={{ y: -4 }}
             transition={{ type: "spring", stiffness: 320, damping: 24 }}
-            className="rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-4 flex flex-col justify-between gap-3"
+            className="min-w-[172px] w-[172px] sm:w-auto sm:min-w-0 snap-start shrink-0 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-3"
           >
             <h2 className="text-[14px] font-bold text-ink leading-tight">
               Visto recentemente
@@ -524,24 +542,24 @@ export function HeroMarketplaceCarousel({
           <motion.div
             whileHover={{ y: -4 }}
             transition={{ type: "spring", stiffness: 320, damping: 24 }}
-            className="rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-4 flex flex-col justify-between gap-3 text-center"
+            className="min-w-[166px] w-[166px] sm:w-auto sm:min-w-0 snap-start shrink-0 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-3 text-center"
           >
             <h2 className="text-[14px] font-bold text-ink text-left leading-tight">
               Menos de R$ 50
             </h2>
 
-            <div className="py-2 flex flex-col items-center gap-3">
-              <div className="w-20 h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
+            <div className="py-1.5 sm:py-2 flex flex-col items-center gap-2.5 sm:gap-3">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
                 <Coins
                   weight="duotone"
-                  className="w-12 h-12 text-[#1A2138]"
+                  className="w-10 h-10 sm:w-12 sm:h-12 text-[#1A2138]"
                   style={{ color: "#1A2138" }}
                 />
                 <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded bg-[#FFE600] text-[#1A2138] text-[10px] font-black shadow-xs">
                   R$
                 </span>
               </div>
-              <p className="text-[12.5px] text-ink-secondary leading-snug">
+              <p className="text-[12px] sm:text-[12.5px] text-ink-secondary leading-snug">
                 Confira achadinhos selecionados com preços baixos.
               </p>
             </div>
@@ -559,20 +577,20 @@ export function HeroMarketplaceCarousel({
           <motion.div
             whileHover={{ y: -4 }}
             transition={{ type: "spring", stiffness: 320, damping: 24 }}
-            className="rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-4 flex flex-col justify-between gap-3 text-center"
+            className="min-w-[166px] w-[166px] sm:w-auto sm:min-w-0 snap-start shrink-0 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-3 text-center"
           >
             <h2 className="text-[14px] font-bold text-ink text-left leading-tight">
               Mais vendidos
             </h2>
 
-            <div className="py-2 flex flex-col items-center gap-3">
-              <div className="w-20 h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
-                <Tag weight="duotone" className="w-12 h-12 text-[#EE4D2D]" />
+            <div className="py-1.5 sm:py-2 flex flex-col items-center gap-2.5 sm:gap-3">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
+                <Tag weight="duotone" className="w-10 h-10 sm:w-12 sm:h-12 text-[#EE4D2D]" />
                 <span className="absolute -top-0.5 -right-0.5 px-1.5 py-0.5 rounded bg-[#FFE600] text-[#1A2138] text-[9.5px] font-black shadow-xs">
                   TOP
                 </span>
               </div>
-              <p className="text-[12.5px] text-ink-secondary leading-snug">
+              <p className="text-[12px] sm:text-[12.5px] text-ink-secondary leading-snug">
                 Explore os produtos que são tendência hoje.
               </p>
             </div>
@@ -590,20 +608,20 @@ export function HeroMarketplaceCarousel({
           <motion.div
             whileHover={{ y: -4 }}
             transition={{ type: "spring", stiffness: 320, damping: 24 }}
-            className="rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-4 flex flex-col justify-between gap-3 text-center"
+            className="min-w-[166px] w-[166px] sm:w-auto sm:min-w-0 snap-start shrink-0 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-3 text-center"
           >
             <h2 className="text-[14px] font-bold text-ink text-left leading-tight">
               Shopee & Mercado Livre
             </h2>
 
-            <div className="py-2 flex flex-col items-center gap-3">
-              <div className="w-20 h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
-                <Storefront weight="duotone" className="w-12 h-12 text-[#1A2138]" />
+            <div className="py-1.5 sm:py-2 flex flex-col items-center gap-2.5 sm:gap-3">
+              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-surface-subtle flex items-center justify-center relative">
+                <Storefront weight="duotone" className="w-10 h-10 sm:w-12 sm:h-12 text-[#1A2138]" />
                 <span className="absolute -bottom-1 -right-1 px-1.5 py-0.5 rounded bg-[#EE4D2D] text-white text-[9.5px] font-black shadow-xs">
                   2 LOJAS
                 </span>
               </div>
-              <p className="text-[12.5px] text-ink-secondary leading-snug">
+              <p className="text-[12px] sm:text-[12.5px] text-ink-secondary leading-snug">
                 Links diretos verificados para finalizar com segurança.
               </p>
             </div>
@@ -630,7 +648,7 @@ export function HeroMarketplaceCarousel({
           <motion.div
             whileHover={{ y: -4 }}
             transition={{ type: "spring", stiffness: 320, damping: 24 }}
-            className="col-span-2 sm:col-span-1 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-4 flex flex-col justify-between gap-3 text-center"
+            className="min-w-[166px] w-[166px] sm:w-auto sm:min-w-0 snap-start shrink-0 rounded-xl bg-white border border-line/75 shadow-[0_6px_22px_rgba(26,33,56,0.08)] p-3.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-3 text-center"
           >
             <h2 className="text-[14px] font-bold text-ink text-left leading-tight">
               Sacola de links

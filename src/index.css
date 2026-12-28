@@ -1,10 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-display: "Figtree", system-ui, -apple-system, sans-serif;
-  --font-promo: "Barlow Condensed", "Figtree", system-ui, sans-serif;
-  --font-sans: "Figtree", system-ui, -apple-system, sans-serif;
-  --font-mono: "Figtree", system-ui, -apple-system, sans-serif;
+  --font-display: "Sora", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-promo: "Outfit", "Sora", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
 
   /* Unified Shopee Orange + Mercado Livre Yellow Hybrid Marketplace Palette (100% Unisex) */
   --color-canvas: #f5f5f5;
@@ -49,14 +49,15 @@
   body {
     @apply bg-canvas text-ink font-sans antialiased selection:bg-berry selection:text-white;
     overflow-x: hidden;
-    font-feature-settings: "tnum" on, "lnum" on;
+    font-feature-settings: "tnum" on, "lnum" on, "cv02" on;
+    letter-spacing: -0.008em;
   }
 
   h1,
   h2,
   h3 {
     @apply font-display text-ink;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.028em;
     text-wrap: balance;
   }
 
@@ -75,7 +76,7 @@
 
 .font-promo {
   font-family: var(--font-promo);
-  letter-spacing: 0.01em;
+  letter-spacing: -0.015em;
 }
 
 .tabular-nums {
@@ -214,10 +215,53 @@
   border: 1.5px dashed rgba(238, 77, 45, 0.38);
 }
 
+/* Entry Portal opposing background product streams (GPU-only transform) */
+@keyframes portal-drift-left {
+  0% {
+    transform: translate3d(0%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes portal-drift-right {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+.animate-portal-left {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: portal-drift-left 54s linear infinite;
+}
+
+.animate-portal-right {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: portal-drift-right 62s linear infinite;
+}
+
+.animate-portal-left-slow {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: portal-drift-left 72s linear infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .clube-sheen-btn::after,
   .animate-promo-marquee,
-  .flash-bar-shimmer::after {
+  .flash-bar-shimmer::after,
+  .animate-portal-left,
+  .animate-portal-right,
+  .animate-portal-left-slow {
     animation: none;
   }
 }

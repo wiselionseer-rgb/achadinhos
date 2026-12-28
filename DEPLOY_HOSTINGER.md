@@ -34,11 +34,13 @@ No painel da aplicação Node.js na Hostinger, abra **Variáveis de Ambiente** e
 | --- | --- |
 | `NODE_ENV` | `production` |
 | `APP_URL` | `https://seudominio.com.br` (seu domínio real) |
+| `ADMIN_USERNAME` | Login escolhido para acessar a Área ADM |
+| `ADMIN_PASSWORD` | Senha forte escolhida para acessar a Área ADM |
 | `SHOPEE_APP_ID` | Seu AppID da Open API da Shopee |
 | `SHOPEE_APP_SECRET` | Sua Senha (Secret) da Open API da Shopee |
 | `GEMINI_API_KEY` | *(Opcional)* Para fallback de preços no Mercado Livre |
 
-> **Dica:** Não precisa definir `PORT` manualmente se a Hostinger já injetar a porta automaticamente — o `server.js` lê `process.env.PORT` sozinho.
+> **Dica:** Não precisa definir `PORT` manualmente se a Hostinger já injetar a porta automaticamente — o `server.js` lê `process.env.PORT` sozinho. Nunca coloque senhas no código-fonte; mantenha `ADMIN_USERNAME` e `ADMIN_PASSWORD` somente nas Variáveis de Ambiente.
 
 ---
 

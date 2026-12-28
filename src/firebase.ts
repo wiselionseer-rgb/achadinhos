@@ -289,7 +289,7 @@ function mapDocToProduct(id: string, data: Record<string, unknown>): FirestoreAd
     soldLabel: "Oferta ativa",
     soldCount: 2400,
     favoritesCount: 1450,
-    flashStockPercent: 85,
+    flashStockPercent: 56 + ((productNumber * 17 + 11) % 34),
     isFlashDeal: Boolean(data.isFlashDeal),
     isTopPick: Boolean(data.rotateAsAd || data.isFlashDeal),
     rankLabel: `#${String(productNumber).padStart(3, "0")}`,

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import {
   ArrowLeft,
@@ -7,12 +7,15 @@ import {
   ChartBar,
   Check,
   CheckCircle,
+  Coins,
   Copy,
   CursorClick,
   Eye,
+  EyeSlash,
   GoogleLogo,
   Hash,
   Image as ImageIcon,
+  Key,
   Lightning,
   LinkSimple,
   ListNumbers,
@@ -22,6 +25,7 @@ import {
   PencilSimple,
   Plus,
   PlusCircle,
+  ShieldCheck,
   ShoppingBag,
   SignOut,
   Sparkle,
@@ -29,6 +33,7 @@ import {
   Trash,
   TrendUp,
   UploadSimple,
+  User as UserIcon,
   VideoCamera,
   WarningCircle,
   X,
@@ -54,11 +59,17 @@ import {
   type StoredClickEvent,
 } from "../firebase";
 import { PriceSyncCenter } from "./PriceSyncCenter";
+import { AdminInventoryPanel } from "./AdminInventoryPanel";
+import { AdminBatchConverter } from "./AdminBatchConverter";
 import { parseProductVideo } from "../utils/videoEmbed";
 
 interface AdminDashboardViewProps {
   user: User | null;
   authReady: boolean;
+  adminSessionToken: string | null;
+  adminSessionUser: string | null;
+  onAdminSessionAuthenticated: (token: string, username: string) => void;
+  onAdminSessionCleared: () => void;
   allProducts: AchadinhoProduct[];
   firestoreProducts: FirestoreAdminProduct[];
   clickEvents: StoredClickEvent[];
@@ -67,7 +78,7 @@ interface AdminDashboardViewProps {
   onShowToast: (msg: string) => void;
 }
 
-type AdminTab = "add" | "analytics" | "catalog" | "sync";
+type AdminTab = "overview" | "batch" | "add" | "analytics" | "catalog" | "sync";
 type PeriodFilter = "today" | "7d" | "30d" | "all";
 
 const SAMPLE_SHOPEE_LINK =
@@ -169,6 +180,10 @@ function formatRelativeTime(ms: number): string {
 export function AdminDashboardView({
   user,
   authReady,
+  adminSessionToken,
+  adminSessionUser,
+  onAdminSessionAuthenticated,
+  onAdminSessionCleared,
   allProducts,
   firestoreProducts,
   clickEvents,
@@ -178,9 +193,189 @@ export function AdminDashboardView({
 }: AdminDashboardViewProps) {
   const isAdmin = isAuthorizedAdmin(user);
 
-  const [activeTab, setActiveTab] = useState<AdminTab>("add");
+  const [activeTab, setActiveTab] = useState<AdminTab>("overview");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Server-verified Login + Password gate state (token stays strictly in parent React memory)
+  const [credStatusLoading, setCredStatusLoading] = useState(true);
+  const [credNeedsSetup, setCredNeedsSetup] = useState(false);
+  const [credEnvConfigured, setCredEnvConfigured] = useState(false);
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [credSubmitting, setCredSubmitting] = useState(false);
+  const [credError, setCredError] = useState<string | null>(null);
+
+  const onAdminSessionClearedRef = React.useRef(onAdminSessionCleared);
+  onAdminSessionClearedRef.current = onAdminSessionCleared;
+
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    async function checkAdminAuthStatus() {
+      setCredStatusLoading(true);
+      try {
+        const headers: Record<string, string> = {};
+        if (adminSessionToken) {
+          headers.Authorization = `Bearer ${adminSessionToken}`;
+        }
+        const res = await fetch("/api/admin-auth/status", {
+          headers,
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error("Falha ao consultar autenticação");
+        const data = (await res.json()) as {
+          authenticated?: boolean;
+          username?: string | null;
+          needsSetup?: boolean;
+          envConfigured?: boolean;
+        };
+        if (!active) return;
+        setCredNeedsSetup(Boolean(data.needsSetup));
+        setCredEnvConfigured(Boolean(data.envConfigured));
+        if (adminSessionToken && !data.authenticated) {
+          onAdminSessionClearedRef.current();
+        }
+      } catch (err) {
+        if (!active || (err instanceof DOMException && err.name === "AbortError")) return;
+        setCredError("Não foi possível verificar o servidor de autenticação. Tente novamente.");
+      } finally {
+        if (active) setCredStatusLoading(false);
+      }
+    }
+
+    void checkAdminAuthStatus();
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [adminSessionToken]);
+
+  const handleCredentialLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUser = loginUsername.trim();
+    if (!trimmedUser || !loginPassword) {
+      setCredError("Preencha o login e a senha para acessar a Área ADM.");
+      return;
+    }
+
+    setCredSubmitting(true);
+    setCredError(null);
+    try {
+      const res = await fetch("/api/admin-auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: trimmedUser,
+          password: loginPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        authenticated?: boolean;
+        token?: string;
+        username?: string;
+        needsSetup?: boolean;
+        error?: string;
+      };
+
+      if (res.status === 409 && data.needsSetup) {
+        setCredNeedsSetup(true);
+        setCredError(data.error || "Defina o login e a senha de primeiro acesso.");
+        return;
+      }
+
+      if (!res.ok || !data.authenticated || !data.token) {
+        setCredError(data.error || "Login ou senha incorretos.");
+        return;
+      }
+
+      setLoginPassword("");
+      setConfirmPassword("");
+      onAdminSessionAuthenticated(data.token, data.username || trimmedUser);
+      onShowToast("Login ADM verificado com sucesso.");
+    } catch {
+      setCredError("Falha de conexão ao validar login e senha. Tente novamente.");
+    } finally {
+      setCredSubmitting(false);
+    }
+  };
+
+  const handleCredentialSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUser = loginUsername.trim();
+    if (trimmedUser.length < 2) {
+      setCredError("Informe um login com pelo menos 2 caracteres.");
+      return;
+    }
+    if (loginPassword.length < 6) {
+      setCredError("A senha deve ter pelo menos 6 caracteres.");
+      return;
+    }
+    if (loginPassword !== confirmPassword) {
+      setCredError("As senhas digitadas não conferem.");
+      return;
+    }
+
+    setCredSubmitting(true);
+    setCredError(null);
+    try {
+      const res = await fetch("/api/admin-auth/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: trimmedUser,
+          password: loginPassword,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        authenticated?: boolean;
+        token?: string;
+        username?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.authenticated || !data.token) {
+        setCredError(data.error || "Não foi possível salvar o acesso inicial.");
+        if (res.status === 403) {
+          setCredNeedsSetup(false);
+        }
+        return;
+      }
+
+      setCredNeedsSetup(false);
+      setLoginPassword("");
+      setConfirmPassword("");
+      onAdminSessionAuthenticated(data.token, data.username || trimmedUser);
+      onShowToast("Login e senha do ADM definidos com sucesso.");
+    } catch {
+      setCredError("Falha de conexão ao salvar as credenciais. Tente novamente.");
+    } finally {
+      setCredSubmitting(false);
+    }
+  };
+
+  const handleFullAdminLogout = async () => {
+    const tokenToRevoke = adminSessionToken;
+    onAdminSessionCleared();
+    setLoginPassword("");
+    setConfirmPassword("");
+    setCredError(null);
+    try {
+      if (tokenToRevoke) {
+        await fetch("/api/admin-auth/logout", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${tokenToRevoke}` },
+        });
+      }
+    } catch {
+      // Best-effort server token revocation
+    }
+    await signOutAdmin();
+    onShowToast("Sessão de ADM encerrada.");
+  };
 
   // Next available sequential product number
   const nextAvailableNumber = useMemo(() => {
@@ -425,7 +620,20 @@ export function AdminDashboardView({
         setProductNumberStr(String(nextAvailableNumber));
       }
 
-      setAnalysisBanner(data.sourceNote || "Produto identificado e organizado com sucesso.");
+      const commSummary =
+        typeof data.commissionPercent === "number"
+          ? ` · Comissão Shopee: ${data.commissionPercent.toFixed(1).replace(".", ",")}%${
+              typeof data.commissionValue === "number"
+                ? ` (${formatBRL(data.commissionValue)})`
+                : ""
+            }`
+          : "";
+      const convertedTag = data.affiliateConverted
+        ? " · Link convertido automaticamente na API de Afiliados Shopee"
+        : "";
+      setAnalysisBanner(
+        `${data.sourceNote || "Produto identificado e organizado com sucesso."}${convertedTag}${commSummary}`
+      );
       setHasLoadedForm(true);
     } catch {
       setFormError("Erro de conexão ao ler o link. Tente novamente.");
@@ -1092,6 +1300,200 @@ export function AdminDashboardView({
 
   // ==================== AUTH GATE ====================
 
+  if (credStatusLoading) {
+    return (
+      <div className="max-w-[1240px] mx-auto px-4 py-20 text-center">
+        <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-line text-sm font-bold text-ink-secondary">
+          Verificando acesso administrativo...
+        </div>
+      </div>
+    );
+  }
+
+  // STEP 1: Server-verified Login + Password Gate (always required before opening Admin Panel)
+  if (!adminSessionToken) {
+    return (
+      <div className="max-w-[500px] mx-auto px-4 py-12 sm:py-16">
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-2xl bg-white border border-line shadow-lg overflow-hidden"
+        >
+          <div className="px-6 py-5 clube-header-bg text-white flex items-center gap-3">
+            <div className="w-11 h-11 rounded-xl bg-gold-bright text-gold-ink flex items-center justify-center shadow-sm shrink-0">
+              <Lock weight="fill" className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="font-display text-xl font-black leading-tight">
+                {credNeedsSetup
+                  ? "Primeiro Acesso · Configurar ADM"
+                  : "Área de ADM · Login Restrito"}
+              </h1>
+              <p className="text-xs text-white/85">
+                {credNeedsSetup
+                  ? "Defina o login e a senha do administrador para proteger o painel"
+                  : "Informe seu login e senha de administrador para continuar"}
+              </p>
+            </div>
+          </div>
+
+          <form
+            onSubmit={credNeedsSetup ? handleCredentialSetup : handleCredentialLogin}
+            className="p-6 space-y-4"
+            noValidate
+          >
+            {credError && (
+              <div className="p-3.5 rounded-xl bg-berry-soft border border-berry/25 text-berry text-xs font-semibold flex items-start gap-2">
+                <WarningCircle weight="fill" className="w-4.5 h-4.5 shrink-0 mt-0.5" />
+                <span>{credError}</span>
+              </div>
+            )}
+
+            {credNeedsSetup && !credEnvConfigured && (
+              <div className="p-3.5 rounded-xl bg-[#FFFBEB] border border-[#F59E0B]/35 text-[#92400E] text-xs leading-relaxed">
+                <p className="font-bold text-[#78350F]">Configuração inicial segura</p>
+                <p className="mt-1">
+                  Defina seu login e senha agora para testar no preview. Para deixar fixo em produção
+                  (Hostinger e AI Studio), cadastre as variáveis{" "}
+                  <strong className="font-mono">ADMIN_USERNAME</strong> e{" "}
+                  <strong className="font-mono">ADMIN_PASSWORD</strong> nos Secrets / Variáveis de
+                  Ambiente.
+                </p>
+              </div>
+            )}
+
+            <div>
+              <label
+                htmlFor="admin-login-username"
+                className="block text-xs font-bold text-ink mb-1.5"
+              >
+                Login do ADM
+              </label>
+              <div className="relative">
+                <UserIcon
+                  weight="duotone"
+                  className="w-4.5 h-4.5 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                />
+                <input
+                  id="admin-login-username"
+                  type="text"
+                  autoComplete="username"
+                  value={loginUsername}
+                  onChange={(e) => {
+                    setLoginUsername(e.target.value);
+                    if (credError) setCredError(null);
+                  }}
+                  placeholder="Digite o login do administrador"
+                  maxLength={64}
+                  required
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-line-strong bg-surface-subtle focus:bg-white focus:outline-none focus:ring-2 focus:ring-berry/30 focus:border-berry text-sm font-semibold text-ink transition-colors"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="admin-login-password"
+                className="block text-xs font-bold text-ink mb-1.5"
+              >
+                Senha
+              </label>
+              <div className="relative">
+                <Key
+                  weight="duotone"
+                  className="w-4.5 h-4.5 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                />
+                <input
+                  id="admin-login-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={credNeedsSetup ? "new-password" : "current-password"}
+                  value={loginPassword}
+                  onChange={(e) => {
+                    setLoginPassword(e.target.value);
+                    if (credError) setCredError(null);
+                  }}
+                  placeholder="Digite sua senha"
+                  maxLength={128}
+                  required
+                  className="w-full pl-10 pr-11 py-2.5 rounded-xl border border-line-strong bg-surface-subtle focus:bg-white focus:outline-none focus:ring-2 focus:ring-berry/30 focus:border-berry text-sm font-semibold text-ink transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-ink-muted hover:text-ink cursor-pointer"
+                  aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                >
+                  {showPassword ? (
+                    <EyeSlash weight="bold" className="w-4 h-4" />
+                  ) : (
+                    <Eye weight="bold" className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {credNeedsSetup && (
+              <div>
+                <label
+                  htmlFor="admin-login-confirm"
+                  className="block text-xs font-bold text-ink mb-1.5"
+                >
+                  Confirmar senha
+                </label>
+                <div className="relative">
+                  <Key
+                    weight="duotone"
+                    className="w-4.5 h-4.5 text-ink-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  />
+                  <input
+                    id="admin-login-confirm"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value);
+                      if (credError) setCredError(null);
+                    }}
+                    placeholder="Repita a senha escolhida"
+                    maxLength={128}
+                    required
+                    className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border border-line-strong bg-surface-subtle focus:bg-white focus:outline-none focus:ring-2 focus:ring-berry/30 focus:border-berry text-sm font-semibold text-ink transition-colors"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-col gap-2.5 pt-2">
+              <button
+                type="submit"
+                disabled={credSubmitting}
+                className="w-full py-3.5 px-5 rounded-xl bg-berry hover:bg-berry-dark text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-md transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <ShieldCheck weight="fill" className="w-5 h-5 text-gold-bright" />
+                <span>
+                  {credSubmitting
+                    ? "Validando acesso..."
+                    : credNeedsSetup
+                    ? "Salvar e entrar na Área ADM"
+                    : "Entrar na Área ADM"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onBackHome}
+                className="w-full py-2.5 px-4 rounded-xl bg-surface-subtle hover:bg-line/70 text-xs font-bold text-ink inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft weight="bold" className="w-3.5 h-3.5" />
+                <span>Voltar para a Vitrine</span>
+              </button>
+            </div>
+          </form>
+        </motion.div>
+      </div>
+    );
+  }
+
   if (!authReady) {
     return (
       <div className="max-w-[1240px] mx-auto px-4 py-20 text-center">
@@ -1102,6 +1504,7 @@ export function AdminDashboardView({
     );
   }
 
+  // STEP 2: Authorized Firebase Google session required to write to Firestore safely
   if (!isAdmin) {
     return (
       <div className="max-w-[540px] mx-auto px-4 py-12 sm:py-16">
@@ -1113,27 +1516,34 @@ export function AdminDashboardView({
           <div className="px-6 py-5 clube-header-bg text-white flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="w-11 h-11 rounded-xl bg-gold-bright text-gold-ink flex items-center justify-center shadow-sm">
-                <Lock weight="fill" className="w-6 h-6" />
+                <ShieldCheck weight="fill" className="w-6 h-6" />
               </div>
               <div>
                 <h1 className="font-display text-xl font-black leading-tight">
-                  Área de ADM · Clube de Achadinhos
+                  Etapa 2 · Conectar Banco de Dados
                 </h1>
                 <p className="text-xs text-white/85">
-                  Acesso restrito para cadastrar links, numerar produtos e ver cliques
+                  Confirme sua conta Google autorizada para liberar gravação de produtos
                 </p>
               </div>
             </div>
           </div>
 
           <div className="p-6 space-y-5">
+            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-deal-green/30 text-deal-green text-xs font-bold flex items-center gap-2">
+              <CheckCircle weight="fill" className="w-4.5 h-4.5 shrink-0" />
+              <span>
+                Login ADM ({adminSessionUser || "ADM"}) verificado. Agora conecte o banco abaixo.
+              </span>
+            </div>
+
             {user && !isAdmin && (
               <div className="p-3.5 rounded-xl bg-berry-soft border border-berry/25 text-berry text-xs font-semibold flex items-start gap-2.5">
                 <WarningCircle weight="fill" className="w-4.5 h-4.5 shrink-0 mt-0.5" />
                 <div>
                   <p className="font-bold">Conta não autorizada ({user.email})</p>
                   <p className="mt-0.5 text-berry/90">
-                    Apenas o administrador autorizado ({ADMIN_EMAIL}) pode acessar o painel.
+                    Apenas o administrador autorizado ({ADMIN_EMAIL}) pode salvar alterações no banco.
                   </p>
                 </div>
               </div>
@@ -1173,19 +1583,17 @@ export function AdminDashboardView({
               >
                 <GoogleLogo weight="bold" className="w-5 h-5 text-gold-bright" />
                 <span>
-                  {authLoading ? "Conectando..." : "Entrar como ADM com Google"}
+                  {authLoading ? "Conectando..." : "Conectar conta Google ADM"}
                 </span>
               </button>
 
-              {user && (
-                <button
-                  type="button"
-                  onClick={() => signOutAdmin()}
-                  className="w-full py-2.5 px-4 rounded-xl border border-line-strong text-xs font-bold text-ink-secondary hover:text-berry cursor-pointer"
-                >
-                  Sair da conta atual
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleFullAdminLogout()}
+                className="w-full py-2.5 px-4 rounded-xl border border-line-strong text-xs font-bold text-ink-secondary hover:text-berry cursor-pointer"
+              >
+                Sair do Login ADM
+              </button>
 
               <button
                 type="button"
@@ -1222,7 +1630,8 @@ export function AdminDashboardView({
               </span>
             </div>
             <p className="text-xs text-white/75 mt-0.5">
-              Logado como <strong className="text-[#FFE600]">{user?.email}</strong> ·{" "}
+              Acesso <strong className="text-white">{adminSessionUser || "ADM"}</strong> · Conta{" "}
+              <strong className="text-[#FFE600]">{user?.email}</strong> ·{" "}
               {allProducts.length} produtos ativos · {clickEvents.length} cliques registrados
             </p>
           </div>
@@ -1231,11 +1640,27 @@ export function AdminDashboardView({
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab("sync")}
+            onClick={() => setActiveTab("batch")}
             className="px-3.5 py-2 rounded-lg bg-[#FFE600] hover:bg-[#F2DA00] text-[#1A2138] text-xs font-black inline-flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
           >
+            <Sparkle weight="fill" className="w-3.5 h-3.5" />
+            <span>Converter Vários Links</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("overview")}
+            className="px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
+            <Coins weight="fill" className="w-3.5 h-3.5 text-[#FFE600]" />
+            <span>Comissões & Planilha</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("sync")}
+            className="px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+          >
             <ArrowsClockwise weight="bold" className="w-3.5 h-3.5" />
-            <span>Atualizar Preços</span>
+            <span>Preços</span>
           </button>
           <button
             type="button"
@@ -1247,10 +1672,7 @@ export function AdminDashboardView({
           </button>
           <button
             type="button"
-            onClick={async () => {
-              await signOutAdmin();
-              onShowToast("Sessão de ADM encerrada.");
-            }}
+            onClick={() => void handleFullAdminLogout()}
             className="px-3.5 py-2 rounded-lg bg-[#EE4D2D] hover:bg-[#D63516] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <SignOut weight="bold" className="w-3.5 h-3.5" />
@@ -1261,6 +1683,26 @@ export function AdminDashboardView({
 
       {/* Quick KPI Overview Ribbon */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => setActiveTab("overview")}
+          className="text-left rounded-xl bg-white border border-line hover:border-berry/50 p-4 shadow-xs transition-all cursor-pointer"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
+              Produtos & Categorias
+            </span>
+            <ListNumbers weight="duotone" className="w-5 h-5 text-deal-green" />
+          </div>
+          <p className="mt-2 font-display text-2xl sm:text-3xl font-black text-ink tabular-nums">
+            {allProducts.length}
+          </p>
+          <p className="mt-0.5 text-[11px] font-semibold text-ink-muted">
+            Próximo livre:{" "}
+            <strong className="text-berry">{formatProductNumber(nextAvailableNumber)}</strong>
+          </p>
+        </button>
+
         <button
           type="button"
           onClick={() => setActiveTab("analytics")}
@@ -1301,51 +1743,57 @@ export function AdminDashboardView({
 
         <button
           type="button"
-          onClick={() => setActiveTab("analytics")}
+          onClick={() => setActiveTab("batch")}
           className="text-left rounded-xl bg-white border border-line hover:border-berry/50 p-4 shadow-xs transition-all cursor-pointer"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
-              Salvos na Sacola
+              Conversor em Lote
             </span>
-            <ShoppingBag weight="duotone" className="w-5 h-5 text-[#D9A700]" />
+            <Sparkle weight="fill" className="w-5 h-5 text-berry" />
           </div>
-          <p className="mt-2 font-display text-2xl sm:text-3xl font-black text-ink tabular-nums">
-            {analyticsSummary.bagAdds}
+          <p className="mt-2 font-display text-lg sm:text-xl font-black text-ink leading-tight">
+            Converter Links
           </p>
-          <p className="mt-0.5 text-[11px] font-semibold text-ink-muted">
-            Intenção de compra salva
-          </p>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveTab("catalog")}
-          className="text-left rounded-xl bg-white border border-line hover:border-berry/50 p-4 shadow-xs transition-all cursor-pointer"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-ink-muted">
-              Produtos Numerados
-            </span>
-            <ListNumbers weight="duotone" className="w-5 h-5 text-deal-green" />
-          </div>
-          <p className="mt-2 font-display text-2xl sm:text-3xl font-black text-ink tabular-nums">
-            {allProducts.length}
-          </p>
-          <p className="mt-0.5 text-[11px] font-semibold text-ink-muted">
-            Próximo livre:{" "}
-            <strong className="text-berry">{formatProductNumber(nextAvailableNumber)}</strong>
+          <p className="mt-1 text-[11px] font-semibold text-deal-green">
+            Vários links Shopee na API →
           </p>
         </button>
       </div>
 
       {/* Main Workspace Tabs */}
       <div className="rounded-2xl bg-white border border-line shadow-xs overflow-hidden">
-        <div className="px-4 sm:px-6 pt-3 border-b border-line bg-surface-subtle flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <div className="px-4 sm:px-6 pt-3 border-b border-line bg-surface-subtle flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          <button
+            type="button"
+            onClick={() => setActiveTab("overview")}
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "overview"
+                ? "border-berry text-berry"
+                : "border-transparent text-ink-secondary hover:text-ink"
+            }`}
+          >
+            <Coins weight="duotone" className="w-4.5 h-4.5" />
+            <span>Resumo, Comissões & Planilha</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("batch")}
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "batch"
+                ? "border-berry text-berry"
+                : "border-transparent text-ink-secondary hover:text-ink"
+            }`}
+          >
+            <Sparkle weight="fill" className="w-4.5 h-4.5" />
+            <span>Converter Vários Links</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setActiveTab("add")}
-            className={`px-4 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
               activeTab === "add"
                 ? "border-berry text-berry"
                 : "border-transparent text-ink-secondary hover:text-ink"
@@ -1353,40 +1801,40 @@ export function AdminDashboardView({
           >
             <PlusCircle weight="fill" className="w-4.5 h-4.5" />
             <span>
-              {editingId ? `Editando ${formatProductNumber(effectiveNumber)}` : "Cadastrar Link & Numerar"}
+              {editingId ? `Editando ${formatProductNumber(effectiveNumber)}` : "Cadastrar 1 Link"}
             </span>
           </button>
 
           <button
             type="button"
-            onClick={() => setActiveTab("analytics")}
-            className={`px-4 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
-              activeTab === "analytics"
-                ? "border-berry text-berry"
-                : "border-transparent text-ink-secondary hover:text-ink"
-            }`}
-          >
-            <ChartBar weight="duotone" className="w-4.5 h-4.5" />
-            <span>Produtos Clicados ({clickEvents.length})</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setActiveTab("catalog")}
-            className={`px-4 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
               activeTab === "catalog"
                 ? "border-berry text-berry"
                 : "border-transparent text-ink-secondary hover:text-ink"
             }`}
           >
             <ListNumbers weight="duotone" className="w-4.5 h-4.5" />
-            <span>Catálogo & Números ({allProducts.length})</span>
+            <span>Catálogo ({allProducts.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("analytics")}
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+              activeTab === "analytics"
+                ? "border-berry text-berry"
+                : "border-transparent text-ink-secondary hover:text-ink"
+            }`}
+          >
+            <ChartBar weight="duotone" className="w-4.5 h-4.5" />
+            <span>Cliques ({clickEvents.length})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab("sync")}
-            className={`px-4 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
+            className={`px-3.5 py-3 text-xs sm:text-sm font-extrabold border-b-2 transition-colors cursor-pointer inline-flex items-center gap-2 whitespace-nowrap ${
               activeTab === "sync"
                 ? "border-berry text-berry"
                 : "border-transparent text-ink-secondary hover:text-ink"
@@ -1401,6 +1849,26 @@ export function AdminDashboardView({
             )}
           </button>
         </div>
+
+        {/* ==================== TAB 0: RESUMO, CATEGORIAS, COMISSÕES & PLANILHA ==================== */}
+        {activeTab === "overview" && (
+          <AdminInventoryPanel
+            allProducts={allProducts}
+            clickEvents={clickEvents}
+            adminSessionToken={adminSessionToken}
+            onInspectProduct={onInspectProduct}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 0B: CONVERSOR EM LOTE DE LINKS SHOPEE ==================== */}
+        {activeTab === "batch" && (
+          <AdminBatchConverter
+            adminSessionToken={adminSessionToken}
+            nextAvailableNumber={nextAvailableNumber}
+            onShowToast={onShowToast}
+          />
+        )}
 
         {/* ==================== TAB 1: CADASTRAR POR LINK + NUMERAÇÃO ==================== */}
         {activeTab === "add" && (

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Lenis from "lenis";
 import {
   AnimatePresence,
@@ -66,6 +66,12 @@ import { HeroMarketplaceCarousel } from "./components/HeroMarketplaceCarousel";
 import { ShopeeProductPage } from "./components/ShopeeProductPage";
 import { ShopeeCategoryView } from "./components/ShopeeCategoryView";
 import { AdminDashboardView } from "./components/AdminDashboardView";
+import { ClubEntryPortal } from "./components/ClubEntryPortal";
+import {
+  LiveDealMotionPopup,
+  computeLiveSoldPercent,
+} from "./components/LiveDealMotionPopup";
+import { AmazonMotionShowcase } from "./components/AmazonMotionShowcase";
 import { SavedBagDrawer, type SavedBagItem } from "./components/SavedBagDrawer";
 import { CouponsModal } from "./components/CouponsModal";
 import {
@@ -89,6 +95,7 @@ import {
 } from "./components/RetailIcons";
 
 type ActiveView =
+  | { type: "portal" }
   | { type: "home" }
   | { type: "category"; category: CategoryId; storeSlug: string | null }
   | { type: "product"; productId: string }
@@ -165,7 +172,7 @@ function useFlashCountdown() {
 }
 
 export default function App() {
-  const [activeView, setActiveView] = useState<ActiveView>({ type: "home" });
+  const [activeView, setActiveView] = useState<ActiveView>({ type: "portal" });
   const [searchInput, setSearchInput] = useState("");
   const [appliedSearch, setAppliedSearch] = useState("");
   const [homePlatformFilter, setHomePlatformFilter] = useState<"Todas" | StorePlatform>("Todas");
@@ -222,9 +229,19 @@ export default function App() {
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Firebase Auth + Firestore live state
+  // Firebase Auth + Firestore live state + server-verified ADM session (in-memory only)
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [adminSessionToken, setAdminSessionToken] = useState<string | null>(null);
+  const [adminSessionUser, setAdminSessionUser] = useState<string | null>(null);
+  const handleAdminSessionAuthenticated = useCallback((token: string, username: string) => {
+    setAdminSessionToken(token);
+    setAdminSessionUser(username);
+  }, []);
+  const handleAdminSessionCleared = useCallback(() => {
+    setAdminSessionToken(null);
+    setAdminSessionUser(null);
+  }, []);
   const [firestorePublicProducts, setFirestorePublicProducts] = useState<
     FirestoreAdminProduct[]
   >([]);
@@ -256,6 +273,19 @@ export default function App() {
   const flashSectionRef = useRef<HTMLElement>(null);
   const discoveriesRef = useRef<HTMLElement>(null);
   const { hours, minutes, seconds } = useFlashCountdown();
+  const [liveSoldTick, setLiveSoldTick] = useState(0);
+
+  useEffect(() => {
+    const prefersReduced = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
+    if (prefersReduced) return;
+
+    const timer = window.setInterval(() => {
+      setLiveSoldTick((prev) => prev + 1);
+    }, 5200);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const { scrollYProgress } = useScroll();
   const smoothScrollProgress = useSpring(scrollYProgress, {
@@ -611,6 +641,12 @@ export default function App() {
     }
   };
 
+  const openPortal = () => {
+    setActiveView({ type: "portal" });
+    updateUrlParam(null);
+    scrollToTop();
+  };
+
   const goHome = () => {
     setActiveView({ type: "home" });
     setAppliedSearch("");
@@ -860,10 +896,26 @@ export default function App() {
     },
   ];
 
+  if (activeView.type === "portal") {
+    return (
+      <IconContext.Provider value={{ weight: "duotone" }}>
+        <MotionConfig reducedMotion="user">
+          <ClubEntryPortal
+            products={allProducts}
+            onEnterSite={goHome}
+            onOpenProduct={openProduct}
+            onTrackBuyClick={handleTrackBuyClick}
+            onOpenAdmin={openAdmin}
+          />
+        </MotionConfig>
+      </IconContext.Provider>
+    );
+  }
+
   return (
     <IconContext.Provider value={{ weight: "duotone" }}>
       <MotionConfig reducedMotion="user">
-      <div className="min-h-dvh flex flex-col bg-canvas text-ink">
+      <div className="min-h-dvh flex flex-col bg-canvas text-ink overflow-x-clip">
         <a
           href="#conteudo-principal"
           className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:rounded-md focus:bg-white focus:text-berry focus:font-bold focus:shadow-lg"
@@ -873,55 +925,63 @@ export default function App() {
 
         {/* STICKY SHOPEE-INSPIRED BRANDED HEADER */}
         <header className="sticky top-0 z-40 clube-header-bg text-white shadow-md">
-          {/* Slim Top Utility Bar */}
+          {/* Slim Top Utility Bar (Zero overlap on 360px mobile screens) */}
           <div className="border-b border-white/12">
-            <div className="max-w-[1240px] mx-auto px-3 sm:px-4 h-8 flex items-center justify-between text-[11.5px] sm:text-[12px] text-white/92">
-              <div className="flex items-center gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar whitespace-nowrap">
+            <div className="max-w-[1240px] mx-auto px-3 sm:px-4 h-8 flex items-center justify-between gap-2 text-[11px] sm:text-[12px] text-white/92">
+              <div className="min-w-0 flex-1 flex items-center gap-2 sm:gap-3 overflow-hidden whitespace-nowrap">
+                <button
+                  type="button"
+                  onClick={openPortal}
+                  className="inline-flex items-center gap-1 hover:text-gold-bright transition-colors cursor-pointer font-bold shrink-0"
+                >
+                  <MagnifyingGlass weight="bold" className="w-3.5 h-3.5 text-gold-bright shrink-0" />
+                  <span>Lista por Nº</span>
+                </button>
+                <span className="hidden md:inline text-white/25">|</span>
                 <button
                   type="button"
                   onClick={goHome}
-                  className="inline-flex items-center gap-1 hover:text-gold-bright transition-colors cursor-pointer font-semibold"
+                  className="hidden md:inline-flex items-center gap-1 hover:text-gold-bright transition-colors cursor-pointer font-semibold shrink-0"
                 >
                   <SealCheck weight="fill" className="w-3.5 h-3.5 text-gold-bright" />
                   Curadoria Verificada
                 </button>
-                <span className="text-white/25">|</span>
+                <span className="text-white/25 shrink-0">|</span>
                 <a
                   href={CLUB_BRAND.whatsappGroupUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 hover:text-gold-bright transition-colors font-medium"
+                  className="inline-flex items-center gap-1 hover:text-gold-bright transition-colors font-medium min-w-0 truncate"
                 >
-                  <WhatsappLogo weight="fill" className="w-3.5 h-3.5 text-[#53F28B]" />
-                  Grupo VIP WhatsApp
+                  <WhatsappLogo weight="fill" className="w-3.5 h-3.5 text-[#53F28B] shrink-0" />
+                  <span className="sm:hidden truncate">Grupo VIP</span>
+                  <span className="hidden sm:inline">Grupo VIP WhatsApp</span>
                 </a>
-                <span className="hidden sm:inline text-white/25">|</span>
+                <span className="hidden lg:inline text-white/25">|</span>
                 <a
                   href={CLUB_BRAND.instagramUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="hidden sm:inline-flex items-center gap-1 hover:text-gold-bright transition-colors font-medium"
+                  className="hidden lg:inline-flex items-center gap-1 hover:text-gold-bright transition-colors font-medium shrink-0"
                 >
                   <InstagramLogo weight="fill" className="w-3.5 h-3.5" />
                   Siga {CLUB_BRAND.instagramHandle}
                 </a>
               </div>
 
-              <div className="flex items-center gap-3 shrink-0">
+              <div className="flex items-center gap-2 sm:gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={openAdmin}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded transition-colors cursor-pointer font-extrabold text-[11px] shadow-xs ${
+                  className={`inline-flex items-center gap-1 sm:gap-1.5 px-2 sm:px-2.5 py-0.5 rounded transition-colors cursor-pointer font-extrabold text-[10.5px] sm:text-[11px] shadow-xs ${
                     activeView.type === "admin"
                       ? "bg-white text-berry"
                       : "bg-gold-bright text-gold-ink hover:bg-white"
                   }`}
                 >
-                  <Megaphone weight="fill" className="w-3.5 h-3.5 text-berry" />
-                  <span>Área ADM</span>
-                  {isAuthorizedAdmin(authUser) && (
-                    <span className="w-2 h-2 rounded-full bg-deal-green" />
-                  )}
+                  <Megaphone weight="fill" className="w-3.5 h-3.5 text-berry shrink-0" />
+                  <span className="sm:hidden">ADM</span>
+                  <span className="hidden sm:inline">Área ADM</span>
                 </button>
                 <button
                   type="button"
@@ -934,7 +994,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setHelpOpen(true)}
-                  className="inline-flex items-center gap-1 hover:text-gold-bright transition-colors cursor-pointer font-medium"
+                  aria-label="Ajuda"
+                  className="inline-flex items-center justify-center gap-1 p-1 sm:p-0 hover:text-gold-bright transition-colors cursor-pointer font-medium"
                 >
                   <Question weight="bold" className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Ajuda</span>
@@ -943,37 +1004,37 @@ export default function App() {
             </div>
           </div>
 
-          {/* Main Header Row: Logo + Embedded White Search Bar + Cart */}
-          <div className="max-w-[1240px] mx-auto px-3 sm:px-4 py-2.5 sm:py-3">
-            <div className="flex items-center gap-3 sm:gap-5">
+          {/* Main Header Row: Mobile 2-row crisp layout / Desktop classic 3-part Marketplace bar */}
+          <div className="max-w-[1240px] mx-auto px-3 sm:px-4 py-2 sm:py-3">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-5">
               {/* Brand Wordmark */}
               <motion.button
                 type="button"
                 whileHover={{ scale: 1.02 }}
                 whileTap={{ scale: 0.97 }}
                 onClick={goHome}
-                className="flex items-center gap-2.5 shrink-0 group cursor-pointer text-left"
+                className="order-1 flex items-center gap-2 sm:gap-2.5 shrink-0 group cursor-pointer text-left min-h-[40px]"
                 aria-label="Voltar para a página inicial do Clube de Achadinhos"
               >
-                <ClubeCrownEmblem className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 drop-shadow-sm" />
+                <ClubeCrownEmblem className="w-8 h-8 sm:w-10 sm:h-10 shrink-0 drop-shadow-sm" />
                 <div className="leading-none">
-                  <span className="block font-display text-[18px] sm:text-[22px] font-black tracking-tight text-white">
+                  <span className="block font-display text-[17px] sm:text-[22px] font-black tracking-tight text-white">
                     Clube de{" "}
                     <span className="text-gold-bright">Achadinhos</span>
                   </span>
-                  <span className="hidden sm:block text-[10.5px] font-bold tracking-wide text-white/80 mt-0.5">
+                  <span className="block text-[9.5px] sm:text-[10.5px] font-bold tracking-wide text-white/80 mt-0.5">
                     Shopee & Mercado Livre
                   </span>
                 </div>
               </motion.button>
 
-              {/* Crisp White Shopee-Style Search Bar (Supports Name & Product Number #001) */}
+              {/* Crisp White Shopee-Style Search Bar (Full width on mobile Row 2, centered on sm+) */}
               <form
                 onSubmit={handleSearchSubmit}
-                className="flex-1 max-w-3xl relative"
+                className="order-3 sm:order-2 w-full sm:w-auto sm:flex-1 max-w-3xl relative"
                 role="search"
               >
-                <div className="flex items-center bg-white rounded-[5px] p-1 shadow-sm focus-within:ring-2 focus-within:ring-gold-bright transition-shadow">
+                <div className="flex items-center bg-white rounded-[6px] p-1 shadow-sm focus-within:ring-2 focus-within:ring-gold-bright transition-shadow">
                   <input
                     type="search"
                     value={searchInput}
@@ -985,10 +1046,10 @@ export default function App() {
                     }}
                     placeholder={
                       activeCategoryName
-                        ? `Pesquisar em ${activeCategoryName} ou pelo nº (ex: 01)...`
-                        : "Buscar por nome ou número do produto (ex: 01, #017, ventilador...)"
+                        ? `Buscar em ${activeCategoryName} ou nº (ex: 01)...`
+                        : "Buscar nº (01, #17) ou nome do produto..."
                     }
-                    className="flex-1 min-w-0 px-3 py-1.5 text-[13.5px] sm:text-[14px] font-medium text-ink placeholder:text-ink-muted bg-transparent focus:outline-none"
+                    className="flex-1 min-w-0 px-2.5 sm:px-3 py-1.5 text-[14px] font-medium text-ink placeholder:text-ink-muted bg-transparent focus:outline-none"
                     aria-label="Buscar produtos por nome ou número no Clube de Achadinhos"
                   />
 
@@ -1097,7 +1158,7 @@ export default function App() {
                 </div>
               </form>
 
-              {/* Bag / Cart Button with Spring Bounce on Add */}
+              {/* Bag / Cart Button with Spring Bounce on Add (Always visible on mobile Row 1) */}
               <motion.button
                 key={bagPulseKey}
                 type="button"
@@ -1107,7 +1168,7 @@ export default function App() {
                 whileTap={{ scale: 0.93 }}
                 transition={SPRING_SNAPPY}
                 onClick={() => setBagOpen(true)}
-                className="relative p-2 sm:px-3 sm:py-2 rounded-md hover:bg-white/14 transition-colors flex items-center gap-2 shrink-0 cursor-pointer"
+                className="order-2 sm:order-3 relative min-w-[44px] min-h-[44px] px-2.5 sm:px-3 py-2 rounded-md hover:bg-white/14 transition-colors flex items-center justify-center gap-2 shrink-0 cursor-pointer"
                 aria-label={`Abrir sacola com ${totalBagQty} itens`}
               >
                 <div className="relative">
@@ -1156,6 +1217,10 @@ export default function App() {
                 <AdminDashboardView
                   user={authUser}
                   authReady={authReady}
+                  adminSessionToken={adminSessionToken}
+                  adminSessionUser={adminSessionUser}
+                  onAdminSessionAuthenticated={handleAdminSessionAuthenticated}
+                  onAdminSessionCleared={handleAdminSessionCleared}
                   allProducts={allProducts}
                   firestoreProducts={cleanFirestoreAdminProducts}
                   clickEvents={clickEvents}
@@ -1238,7 +1303,7 @@ export default function App() {
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.22 }}
-                className="pb-6"
+                className="pb-20 sm:pb-8"
               >
                 {/* 1. FULL-BLEED MERCADO LIVRE + SHOPEE HERO & FLOATING WHITE CARDS */}
                 <HeroMarketplaceCarousel
@@ -1268,6 +1333,13 @@ export default function App() {
                 />
 
                 <div className="max-w-[1240px] mx-auto px-3 sm:px-4 mt-5 space-y-5">
+                {/* 1.2 AMAZON-INSPIRED TALL EDITORIAL MOTION CARDS + BEST-SELLERS STRIP */}
+                <AmazonMotionShowcase
+                  products={allProducts}
+                  onSelectProduct={(prod) => openProduct(prod, "home_card")}
+                  onOpenCategory={(cat) => openCategory(cat)}
+                />
+
                 {/* 1.5 INSPIRADO NO ÚLTIMO VISTO (Signature Mercado Livre Conversion Shelf!) */}
                 {inspiredByLastViewed.length > 0 && (
                   <motion.section
@@ -1372,9 +1444,9 @@ export default function App() {
                   viewport={{ once: true, amount: 0.2 }}
                   transition={{ duration: 0.45, ease: EASE_RETAIL }}
                   aria-label="Atalhos rápidos"
-                  className="bg-white rounded-lg border border-line/80 shadow-xs p-3 sm:p-4"
+                  className="bg-white rounded-lg border border-line/80 shadow-xs p-2.5 sm:p-4"
                 >
-                  <div className="grid grid-cols-4 lg:grid-cols-8 gap-2 sm:gap-3">
+                  <div className="grid grid-cols-4 lg:grid-cols-8 gap-1.5 sm:gap-3">
                     {quickShortcuts.map((item, idx) => (
                       <motion.button
                         key={item.label}
@@ -1391,20 +1463,20 @@ export default function App() {
                         whileHover={{ y: -5 }}
                         whileTap={{ scale: 0.95 }}
                         onClick={item.onClick}
-                        className="group flex flex-col items-center text-center gap-2 p-2 rounded-lg hover:bg-berry-soft/45 transition-colors cursor-pointer"
+                        className="group flex flex-col items-center text-center gap-1.5 sm:gap-2 p-1.5 sm:p-2 rounded-lg hover:bg-berry-soft/45 transition-colors cursor-pointer"
                       >
                         <motion.div
                           whileHover={{ rotate: [-3, 3, 0], scale: 1.08 }}
                           transition={{ duration: 0.35 }}
-                          className="drop-shadow-xs"
+                          className="drop-shadow-xs scale-90 sm:scale-100"
                         >
                           {item.renderIcon()}
                         </motion.div>
                         <div>
-                          <span className="block text-[12.5px] font-bold text-ink leading-tight group-hover:text-berry transition-colors">
+                          <span className="block text-[11px] sm:text-[12.5px] font-bold text-ink leading-tight group-hover:text-berry transition-colors">
                             {item.label}
                           </span>
-                          <span className="block text-[10.5px] font-medium text-ink-muted leading-tight mt-0.5">
+                          <span className="hidden sm:block text-[10.5px] font-medium text-ink-muted leading-tight mt-0.5">
                             {item.sub}
                           </span>
                         </div>
@@ -1556,9 +1628,10 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="p-3 sm:p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
+                  <div className="p-2.5 sm:p-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
                     {flashProducts.map((product, idx) => {
-                      const pct = product.flashStockPercent ?? 78;
+                      const pct = computeLiveSoldPercent(product, idx, liveSoldTick);
+                      const isAlmostGone = pct >= 90;
                       return (
                         <motion.article
                           key={product.id}
@@ -1573,15 +1646,19 @@ export default function App() {
                           whileHover={{ y: -5, transition: SPRING_SNAPPY }}
                           whileTap={{ scale: 0.98 }}
                           onClick={() => openProduct(product)}
-                          className="group cursor-pointer bg-white rounded-[6px] border border-line/90 hover:border-berry hover:shadow-md transition-colors overflow-hidden flex flex-col"
+                          className="group cursor-pointer bg-white rounded-[8px] border border-line/90 hover:border-berry hover:shadow-md transition-colors overflow-hidden flex flex-col"
                         >
                           <div className="relative aspect-square bg-canvas overflow-hidden">
                             <img
                               src={product.image}
                               alt={product.title}
                               loading="lazy"
+                              referrerPolicy="no-referrer"
                               className="w-full h-full object-cover group-hover:scale-108 transition-transform duration-400 ease-out"
                             />
+                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-ink/85 text-gold-bright font-promo text-[10.5px] font-black leading-none tabular-nums">
+                              {formatProductNumber(product.productNumber)}
+                            </span>
                             {product.price > 0 && product.discountPercent > 0 && (
                               <span className="absolute top-0 right-0 px-2 py-0.5 bg-gold-bright text-gold-ink font-promo text-[14px] font-extrabold leading-tight">
                                 -{product.discountPercent}%
@@ -1595,41 +1672,48 @@ export default function App() {
                             )}
                           </div>
 
-                          <div className="p-2.5 flex-1 flex flex-col justify-between text-center">
+                          <div className="p-2 sm:p-2.5 flex-1 flex flex-col justify-between text-center">
                             <div>
                               <p
                                 className={`font-extrabold text-berry tabular-nums leading-tight tracking-tight ${
                                   product.price > 0
-                                    ? "text-[18px] sm:text-[19px]"
+                                    ? "text-[17px] sm:text-[19px]"
                                     : "text-[12.5px] sm:text-[13px]"
                                 }`}
                               >
                                 {formatProductPrice(product.price, product.platform)}
                               </p>
                               {product.price > 0 && product.originalPrice > product.price && (
-                                <p className="text-[11.5px] text-ink-muted line-through tabular-nums">
+                                <p className="text-[11px] sm:text-[11.5px] text-ink-muted line-through tabular-nums">
                                   {formatBRL(product.originalPrice)}
                                 </p>
                               )}
                             </div>
 
-                            {/* Animated Shopee Flash Sold Bar with shimmer */}
-                            <div className="mt-2.5">
+                            {/* Live Dynamic Flash Sold Bar with smooth alternating percentage */}
+                            <div className="mt-2 sm:mt-2.5">
                               <div className="relative h-4.5 rounded-full bg-berry-soft overflow-hidden flex items-center justify-center">
                                 <motion.div
-                                  initial={{ width: 0 }}
-                                  whileInView={{ width: `${pct}%` }}
-                                  viewport={{ once: true }}
+                                  initial={{ width: `${Math.max(24, pct - 14)}%` }}
+                                  animate={{ width: `${pct}%` }}
                                   transition={{
-                                    duration: 0.85,
-                                    delay: 0.1 + idx * 0.06,
+                                    duration: 0.72,
                                     ease: EASE_RETAIL,
                                   }}
                                   className="flash-bar-shimmer absolute inset-y-0 left-0 bg-gradient-to-r from-berry to-berry-light rounded-full overflow-hidden"
                                 />
-                                <span className="relative z-10 text-[9.5px] font-extrabold uppercase tracking-wider text-white drop-shadow-xs">
-                                  {pct >= 88 ? "QUASE ESGOTANDO" : `${pct}% VENDIDO`}
-                                </span>
+                                <AnimatePresence mode="popLayout" initial={false}>
+                                  <motion.span
+                                    key={isAlmostGone ? "almost" : pct}
+                                    initial={{ opacity: 0, y: 6 }}
+                                    animate={{ opacity: 1, y: 0 }}
+                                    exit={{ opacity: 0, y: -6 }}
+                                    transition={{ duration: 0.24 }}
+                                    className="relative z-10 text-[9px] sm:text-[9.5px] font-extrabold uppercase tracking-wider text-white drop-shadow-xs tabular-nums whitespace-nowrap px-1"
+                                  >
+                                    {isAlmostGone ? "QUASE ESGOTANDO" : `${pct}% VENDIDO`}
+                                  </motion.span>
+                                </AnimatePresence>
                               </div>
                             </div>
                           </div>
@@ -1648,21 +1732,21 @@ export default function App() {
                   aria-label="Campanha Especial Clube de Achadinhos"
                 >
                   <div className="relative overflow-hidden rounded-lg bg-gradient-to-r from-berry-dark via-berry to-berry-light text-white shadow-md border border-gold-bright/35">
-                    <div className="px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+                    <div className="px-3.5 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 sm:gap-4 min-w-0">
                         <motion.div
                           animate={{ scale: [1, 1.05, 1] }}
                           transition={{ duration: 2.2, repeat: Infinity, ease: "easeInOut" }}
-                          className="px-3 py-1 rounded-md bg-white text-berry font-promo text-[16px] font-extrabold uppercase tracking-wide leading-none text-center shadow-xs"
+                          className="px-2.5 sm:px-3 py-1 rounded-md bg-white text-berry font-promo text-[14px] sm:text-[16px] font-extrabold uppercase tracking-wide leading-none text-center shadow-xs shrink-0"
                         >
                           HOJE
-                          <span className="block text-[12px] text-ink">ÀS 20H</span>
+                          <span className="block text-[11px] sm:text-[12px] text-ink">ÀS 20H</span>
                         </motion.div>
-                        <div>
-                          <p className="font-promo text-[24px] sm:text-[28px] font-extrabold tracking-wide leading-none uppercase">
+                        <div className="min-w-0">
+                          <p className="font-promo text-[21px] sm:text-[28px] font-extrabold tracking-wide leading-none uppercase">
                             FESTIVAL DE ACHADINHOS
                           </p>
-                          <p className="text-[12px] sm:text-[13px] font-medium text-white/90 mt-0.5">
+                          <p className="text-[11.5px] sm:text-[13px] font-medium text-white/90 mt-0.5 leading-snug">
                             Descontos reais verificados na Shopee e no Mercado Livre
                           </p>
                         </div>
@@ -2598,6 +2682,21 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* LIVE MOTION POP-UP DE OFERTAS E DESCONTOS NO AR */}
+        <LiveDealMotionPopup
+          products={allProducts}
+          enabled={
+            (activeView.type === "home" || activeView.type === "category") &&
+            !bagOpen &&
+            !couponsOpen &&
+            !helpOpen &&
+            !importerOpen &&
+            !toastMessage
+          }
+          liveTick={liveSoldTick}
+          onOpenProduct={(prod) => openProduct(prod, "hero_banner")}
+        />
 
         {/* FLOATING TOAST FEEDBACK */}
         <AnimatePresence>
